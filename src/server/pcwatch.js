@@ -1,0 +1,113 @@
+// Instant capture of what Spotify plays on this PC, read from the Windows media controls (media-watch.ps1).
+// Each song is saved when it ends, with the real time listened.
+const { spawn } = require('node:child_process');
+const path = require('node:path');
+const readline = require('node:readline');
+const { insertPlay, log } = require('./db');
+
+// Inside the installed app the script lives in app.asar.unpacked (PowerShell cannot read from the asar archive).
+const SCRIPT = path.join(__dirname, 'media-watch.ps1').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+
+let cur = null; // song being played
+let nowPlaying = null; // shown in the interface
+let active = false;
+let lastLine = 0;
+let saved = 0;
+
+const keyOf = (p) => `${p.title}\u0001${p.artist}`;
+
+function finish(reason) {
+  if (!cur) return;
+  const c = cur;
+  cur = null;
+  if (c.played < 5000) return; // a few seconds do not count
+  if (!c.album) return; // Spotify ads have no album: they are not music
+  const ok = insertPlay({
+    ts: c.start,
+    ms: Math.min(c.played, c.dur || c.played),
+    track: c.title,
+    artist: c.artist,
+    album: c.album || null,
+    platform: 'computer',
+    skipped: c.dur ? c.lastPos < c.dur - 15000 : null,
+    reason_end: reason,
+    source: 'pc',
+    origin: 'pc',
+  });
+  if (ok) saved++;
+}
+
+function onState(s) {
+  lastLine = s.t;
+  const p = s.playing;
+  if (!p || !p.title) {
+    finish('closed');
+    nowPlaying = null;
+    return;
+  }
+  const playing = p.status === 'Playing';
+  // Spotify ads have no album: they are never saved, and never shown as "playing" either.
+  nowPlaying = p.album ? { title: p.title, artist: p.artist, album: p.album, playing, pos: p.pos, dur: p.dur } : null;
+  const key = keyOf(p);
+  // the same song starting over = a repeat
+  if (cur && cur.key === key && p.pos + 10000 < cur.lastPos && cur.played > 30000) finish('repeat');
+  if (cur && cur.key !== key) finish('next');
+  if (!cur) {
+    if (!playing) return;
+    cur = {
+      key,
+      title: p.title,
+      artist: p.artist,
+      album: p.album,
+      dur: p.dur,
+      start: s.t - (p.pos || 0),
+      played: 0,
+      last: s.t,
+      lastPos: p.pos,
+    };
+    return;
+  }
+  if (playing) {
+    cur.played += Math.min(5000, Math.max(0, s.t - cur.last));
+    cur.pausedAt = null;
+  } else {
+    cur.pausedAt = cur.pausedAt || s.t;
+    if (s.t - cur.pausedAt > 30 * 60000) {
+      finish('paused');
+      return;
+    } // a long pause ends the play
+  }
+  cur.last = s.t;
+  cur.lastPos = p.pos;
+  cur.dur = p.dur || cur.dur;
+}
+
+function start() {
+  if (process.platform !== 'win32') return;
+  const ps = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-ParentPid', String(process.pid)], {
+    windowsHide: true,
+  });
+  active = true;
+  readline.createInterface({ input: ps.stdout }).on('line', (line) => {
+    try {
+      onState(JSON.parse(line));
+    } catch {
+      /* incomplete line */
+    }
+  });
+  ps.stderr.on('data', () => {});
+  ps.on('exit', (code) => {
+    active = false;
+    finish('stopped');
+    log('pc', 0, `pc-restart:${code}`);
+    setTimeout(start, 10000);
+  });
+  process.on('exit', () => {
+    finish('shutdown');
+    ps.kill();
+  });
+}
+
+const status = () => ({ pcActive: active && Date.now() - lastLine < 15000, nowPlaying, pcSaved: saved });
+
+module.exports = { start, status };

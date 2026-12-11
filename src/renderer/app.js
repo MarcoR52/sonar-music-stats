@@ -1,0 +1,1011 @@
+// Sonar — interface. No dependencies: hash routes, SVG charts (charts.js) and texts from i18n.js.
+const $ = (s, el = document) => el.querySelector(s);
+const app = $('#app');
+const DAY = 86400000;
+const t = (k, v) => I18N.t(k, v);
+const nf = () => new Intl.NumberFormat(I18N.locale);
+const num = (v) => nf().format(v);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const api = async (path, opts) => {
+  const r = await fetch(path, opts);
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+};
+
+// ---------- formatting ----------
+const hours = (ms) => ms / 3600000;
+function dur(ms, short = false) {
+  const m = Math.round(ms / 60000);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60),
+    r = m % 60;
+  if (h >= 100 || short) return `${num(Math.round(m / 60))} h`;
+  return r ? `${h} h ${r} min` : `${h} h`;
+}
+const fmtDate = (d, o = { day: 'numeric', month: 'short', year: 'numeric' }) => new Date(d).toLocaleDateString(I18N.locale, o);
+const fmtDay = (iso) => fmtDate(new Date(`${iso}T12:00:00`), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const fmtMonth = (k) => new Date(`${k}-01T12:00:00`).toLocaleDateString(I18N.locale, { month: 'short', year: '2-digit' });
+const fmtTime = (d) => new Date(d).toLocaleTimeString(I18N.locale, { hour: '2-digit', minute: '2-digit' });
+const fmtDateTime = (d, o = { dateStyle: 'medium', timeStyle: 'short' }) => new Date(d).toLocaleString(I18N.locale, o);
+const pct = (v, d = 0) =>
+  v == null ? '—' : new Intl.NumberFormat(I18N.locale, { style: 'percent', maximumFractionDigits: d, minimumFractionDigits: d }).format(v);
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+// "Your December 2026" in English, "Tu diciembre de 2026" in Spanish
+const inline = (s) => (I18N.lang === 'es' ? s.toLowerCase() : s);
+// Spanish contractions: "frente a el mes" → "frente al mes"
+const contract = (s) => (I18N.lang === 'es' ? s.replace(/\ba el\b/g, 'al').replace(/\bde el\b/g, 'del') : s);
+
+function delta(cur, prev, label) {
+  if (!prev) return contract(`<span>${t('delta.none', { label: esc(label) })}</span>`);
+  const d = (cur - prev) / prev;
+  if (Math.abs(d) < 0.005) return contract(`<span>${t('delta.same', { label: esc(label) })}</span>`);
+  return contract(
+    `<span class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : '−'}${pct(Math.abs(d))}</span> ${t('delta.vs', { label: esc(label) })}`,
+  );
+}
+
+// ---------- artwork with fallback ----------
+function hue(s) {
+  let h = 0;
+  for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+function cover(img, name, round = false) {
+  if (img) return `<img class="cover${round ? ' round' : ''}" src="${esc(img)}" alt="" loading="lazy">`;
+  const ini = String(name || '?')
+    .replace(/^(the|los|las|el|la)\s+/i, '')
+    .slice(0, 1)
+    .toUpperCase();
+  return `<div class="cover ph${round ? ' round' : ''}" style="background:hsl(${hue(name)} 42% 74%)" aria-hidden="true">${esc(ini)}</div>`;
+}
+const artistHref = (a) => `#/artist/${encodeURIComponent(a)}`;
+const trackHref = (tr, a) => `#/track/${encodeURIComponent(a)}/${encodeURIComponent(tr)}`;
+
+// ---------- period ----------
+const saved = JSON.parse(localStorage.getItem('sonar-period') || 'null');
+const state = {
+  unit: saved?.unit || 'month',
+  offset: 0,
+  from: saved?.from || null,
+  to: saved?.to || null,
+  by: 'ms',
+  tab: 'artists',
+  year: new Date().getFullYear(),
+  bounds: null,
+  settings: null,
+};
+const UNITS = ['week', 'month', 'year', 'all', 'custom'];
+
+function range(unit = state.unit, offset = state.offset) {
+  const now = new Date();
+  let a, b;
+  if (unit === 'week') {
+    a = new Date(now);
+    a.setHours(0, 0, 0, 0);
+    a.setDate(a.getDate() - ((a.getDay() + 6) % 7) + offset * 7);
+    b = new Date(a);
+    b.setDate(b.getDate() + 7);
+  } else if (unit === 'month') {
+    a = new Date(now.getFullYear(), now.getMonth() + offset, 1);
+    b = new Date(a.getFullYear(), a.getMonth() + 1, 1);
+  } else if (unit === 'year') {
+    a = new Date(now.getFullYear() + offset, 0, 1);
+    b = new Date(a.getFullYear() + 1, 0, 1);
+  } else if (unit === 'custom' && state.from && state.to) {
+    a = new Date(`${state.from}T00:00:00`);
+    b = new Date(`${state.to}T00:00:00`);
+    b.setDate(b.getDate() + 1);
+  } else {
+    a = new Date(state.bounds?.first || Date.now() - 365 * DAY);
+    a.setHours(0, 0, 0, 0);
+    b = new Date(Date.now() + 1);
+  }
+  return { from: a.getTime(), to: Math.min(b.getTime(), Date.now() + 1), end: b.getTime() };
+}
+function rangeLabel(unit = state.unit, offset = state.offset) {
+  const { from, end } = range(unit, offset);
+  if (unit === 'week') {
+    const last = new Date(end - DAY);
+    return offset === 0
+      ? t('period.thisWeek')
+      : offset === -1
+        ? t('period.lastWeek')
+        : `${fmtDate(from, { day: 'numeric', month: 'short' })} – ${fmtDate(last)}`;
+  }
+  if (unit === 'month') return cap(fmtDate(from, { month: 'long', year: 'numeric' }));
+  if (unit === 'year') return String(new Date(from).getFullYear());
+  if (unit === 'custom') return state.from ? `${fmtDate(from)} – ${fmtDate(end - DAY)}` : t('period.pickRange');
+  return t('period.all');
+}
+const prevLabel = () => t(`period.prev.${state.unit}`);
+
+function periodControls() {
+  const nav = state.unit !== 'all' && state.unit !== 'custom';
+  return `<div class="controls">
+    <div class="seg" role="group" aria-label="${t('period.label')}">${UNITS.map((u) => `<button data-unit="${u}" class="${state.unit === u ? 'on' : ''}" aria-pressed="${state.unit === u}">${t(`unit.${u}`)}</button>`).join('')}</div>
+    ${
+      nav
+        ? `<button class="btn icon" data-shift="-1" aria-label="${t('period.previous')}">‹</button>
+      <div class="picker-wrap">
+        <button class="period-label" id="period-btn" aria-haspopup="dialog" aria-expanded="false">${esc(rangeLabel())}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+        <div class="picker" id="picker" role="dialog" aria-label="${t('period.choose')}" hidden></div>
+      </div>
+      <button class="btn icon" data-shift="1" aria-label="${t('period.next')}" ${state.offset >= 0 ? 'disabled' : ''}>›</button>`
+        : ''
+    }
+    ${state.unit === 'custom' ? `<input type="date" id="d-from" value="${state.from || ''}" aria-label="${t('period.from')}"><input type="date" id="d-to" value="${state.to || ''}" aria-label="${t('period.to')}">` : ''}
+  </div>`;
+}
+function bindPeriod() {
+  app.querySelectorAll('[data-unit]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.unit = b.dataset.unit;
+        state.offset = 0;
+        if (state.unit === 'custom' && !state.from) {
+          const d = new Date();
+          state.to = d.toISOString().slice(0, 10);
+          d.setDate(d.getDate() - 29);
+          state.from = d.toISOString().slice(0, 10);
+        }
+        persist();
+        render();
+      }),
+  );
+  const pb = $('#period-btn', app);
+  if (pb) pb.onclick = () => ($('#picker', app).hidden ? openPicker() : closePicker());
+  app.querySelectorAll('[data-shift]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.offset = Math.min(0, state.offset + Number(b.dataset.shift));
+        render();
+      }),
+  );
+  const f = $('#d-from', app),
+    to = $('#d-to', app);
+  if (f)
+    [f, to].forEach(
+      (i) =>
+        (i.onchange = () => {
+          if (f.value && to.value && f.value <= to.value) {
+            state.from = f.value;
+            state.to = to.value;
+            persist();
+            render();
+          }
+        }),
+    );
+}
+
+// ---------- period picker (calendar) ----------
+const weekStart = (d) => {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+  return x;
+};
+const picker = { y: 0, m: 0 };
+function openPicker() {
+  const sel = new Date(range().from);
+  picker.y = sel.getFullYear();
+  picker.m = sel.getMonth();
+  drawPicker();
+  $('#picker', app).hidden = false;
+  $('#period-btn', app).setAttribute('aria-expanded', 'true');
+}
+function closePicker() {
+  const p = $('#picker', app);
+  if (!p || p.hidden) return;
+  p.hidden = true;
+  $('#period-btn', app).setAttribute('aria-expanded', 'false');
+}
+function choose(offset) {
+  state.offset = Math.min(0, offset);
+  closePicker();
+  render();
+}
+function drawPicker() {
+  const p = $('#picker', app),
+    now = new Date(),
+    sel = new Date(range().from);
+  const firstYear = new Date(state.bounds?.first || Date.now()).getFullYear();
+  const months = Array.from({ length: 12 }, (_, i) =>
+    new Date(2000, i, 1).toLocaleDateString(I18N.locale, { month: 'short' }).replace('.', ''),
+  );
+  const head = (label, canPrev, canNext) => `<div class="pk-head">
+    <button class="btn icon" data-pk="-1" ${canPrev ? '' : 'disabled'} aria-label="${t('pk.prev')}">‹</button><b>${label}</b>
+    <button class="btn icon" data-pk="1" ${canNext ? '' : 'disabled'} aria-label="${t('pk.next')}">›</button></div>`;
+  let html = '';
+  if (state.unit === 'month') {
+    html =
+      head(picker.y, picker.y > firstYear, picker.y < now.getFullYear()) +
+      `<div class="pk-grid">${months
+        .map((m, i) => {
+          const future = picker.y > now.getFullYear() || (picker.y === now.getFullYear() && i > now.getMonth());
+          const on = picker.y === sel.getFullYear() && i === sel.getMonth();
+          return `<button data-off="${(picker.y - now.getFullYear()) * 12 + i - now.getMonth()}" class="${on ? 'on' : ''}" ${future ? 'disabled' : ''}>${m}</button>`;
+        })
+        .join('')}</div>`;
+  } else if (state.unit === 'year') {
+    const years = [];
+    for (let y = firstYear; y <= now.getFullYear(); y++) years.push(y);
+    html = `<div class="pk-title">${t('period.chooseYear')}</div><div class="pk-grid">${years.map((y) => `<button data-off="${y - now.getFullYear()}" class="${y === sel.getFullYear() ? 'on' : ''}">${y}</button>`).join('')}</div>`;
+  } else if (state.unit === 'week') {
+    const first = new Date(picker.y, picker.m, 1),
+      cur = weekStart(now),
+      selW = weekStart(sel).getTime();
+    const earliest = new Date(state.bounds?.first || Date.now());
+    html =
+      head(
+        cap(first.toLocaleDateString(I18N.locale, { month: 'long', year: 'numeric' })),
+        first > new Date(earliest.getFullYear(), earliest.getMonth(), 1),
+        first < new Date(now.getFullYear(), now.getMonth(), 1),
+      ) +
+      `<div class="pk-weeks"><div class="pk-dow">${t('dow.letters')
+        .map((d) => `<span>${d}</span>`)
+        .join('')}</div>`;
+    for (let w = weekStart(first); w.getMonth() === picker.m || w < first; w.setDate(w.getDate() + 7)) {
+      const off = Math.round((w - cur) / (7 * DAY));
+      html += `<button class="pk-week ${w.getTime() === selW ? 'on' : ''}" data-off="${off}" ${off > 0 ? 'disabled' : ''}>${[
+        0, 1, 2, 3, 4, 5, 6,
+      ]
+        .map((i) => {
+          const d = new Date(w);
+          d.setDate(d.getDate() + i);
+          return `<span class="${d.getMonth() !== picker.m ? 'out' : ''} ${d.toDateString() === now.toDateString() ? 'today' : ''}">${d.getDate()}</span>`;
+        })
+        .join('')}</button>`;
+    }
+    html += '</div>';
+  }
+  p.innerHTML = html;
+  p.querySelectorAll('[data-off]').forEach((b) => (b.onclick = () => choose(Number(b.dataset.off))));
+  p.querySelectorAll('[data-pk]').forEach(
+    (b) =>
+      (b.onclick = (e) => {
+        e.stopPropagation();
+        const d = Number(b.dataset.pk);
+        if (state.unit === 'month') picker.y += d;
+        else {
+          picker.m += d;
+          if (picker.m < 0) {
+            picker.m = 11;
+            picker.y--;
+          }
+          if (picker.m > 11) {
+            picker.m = 0;
+            picker.y++;
+          }
+        }
+        drawPicker();
+      }),
+  );
+}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.picker-wrap')) closePicker();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closePicker();
+});
+const persist = () => localStorage.setItem('sonar-period', JSON.stringify({ unit: state.unit, from: state.from, to: state.to }));
+
+// ---------- shared pieces ----------
+const titlebar = (title, sub, right = '') =>
+  `<div class="titlebar"><div><h1>${esc(title)}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${right}</div>`;
+
+function rankList(items, kind, { limit = 5, big = false, by = state.by, sub = null } = {}) {
+  if (!items.length) return `<p class="empty">${t('empty.period')}</p>`;
+  const max = Math.max(...items.map((i) => (by === 'plays' ? i.plays : i.ms)));
+  return `<ol class="rank${big ? ' big' : ''}">${items
+    .slice(0, limit)
+    .map((it, i) => {
+      const href = kind === 'artist' ? artistHref(it.name) : kind === 'track' ? trackHref(it.name, it.artist) : artistHref(it.artist);
+      const subtitle = sub
+        ? sub(it)
+        : kind === 'artist'
+          ? `${t('songs', { n: it.tracks })}${it.genres?.length ? ` · ${esc(it.genres.slice(0, 2).join(', '))}` : ''}`
+          : esc(it.artist);
+      const main = by === 'plays' ? t('plays', { n: it.plays }) : dur(it.ms);
+      const second = by === 'plays' ? dur(it.ms) : t('plays', { n: it.plays });
+      const val = by === 'plays' ? it.plays : it.ms;
+      return `<li><a class="row" href="${href}">
+      <span class="n">${i + 1}</span>${cover(it.image, it.name, kind === 'artist')}
+      <span class="t"><b>${esc(it.name)}</b><span>${subtitle}</span></span>
+      <span class="v"><b>${main}</b>${big ? second : ''}</span></a>
+      ${big ? `<span class="bar"><i style="width:${(val / max) * 100}%"></i></span>` : ''}</li>`;
+    })
+    .join('')}</ol>`;
+}
+
+function shareRows(rows) {
+  const total = rows.reduce((s, r) => s + r.ms, 0) || 1;
+  return `<div class="share">${rows.map((r) => `<div class="row"><span>${esc(r.name)}</span><span class="track"><i style="width:${(r.ms / rows[0].ms) * 100}%"></i></span><span class="pct">${pct(r.share ?? r.ms / total)}</span></div>`).join('')}</div>`;
+}
+const deviceName = (code) => (t(`dev.${code}`) === `dev.${code}` ? code : t(`dev.${code}`));
+
+function heatmapHTML(grid) {
+  const max = Math.max(1, ...grid.flat());
+  const days = t('dow.short'),
+    full = t('dow.long');
+  let h = `<div class="heat" role="img" aria-label="${t('heat.aria')}"><span></span>`;
+  for (let i = 0; i < 24; i++) h += `<span class="hl">${i % 3 === 0 ? i : ''}</span>`;
+  grid.forEach((row, d) => {
+    h += `<span>${days[d]}</span>`;
+    row.forEach((v, i) => {
+      const o = v ? 0.12 + 0.88 * (v / max) : 0;
+      h += `<span class="c" style="${v ? `background:color-mix(in srgb, var(--accent) ${Math.round(o * 100)}%, var(--raised))` : ''}" data-tip="${esc(t('heat.tip', { day: full[d], h: i, d: dur(v) }))}"></span>`;
+    });
+  });
+  return `${h}</div>`;
+}
+
+function calendarSVG(days, year) {
+  const map = new Map(days.map((d) => [d.d, d]));
+  const vals = days.map((d) => d.ms).sort((a, b) => a - b);
+  const q = [0.25, 0.5, 0.75, 0.9].map((p) => vals[Math.floor(p * (vals.length - 1))] || 0);
+  const level = (v) => (!v ? 0 : 1 + q.filter((x) => v > x).length);
+  const shades = ['var(--raised)', ...[22, 42, 62, 82, 100].map((p) => `color-mix(in srgb, var(--accent) ${p}%, var(--raised))`)];
+  const S = 14,
+    G = 3,
+    start = new Date(year, 0, 1),
+    off = (start.getDay() + 6) % 7;
+  let cells = '',
+    months = '';
+  for (let d = new Date(start), i = 0; d.getFullYear() === year; d.setDate(d.getDate() + 1), i++) {
+    const idx = i + off,
+      x = 30 + Math.floor(idx / 7) * (S + G),
+      y = 18 + (idx % 7) * (S + G);
+    const iso = `${year}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const r = map.get(iso);
+    cells += `<rect x="${x}" y="${y}" width="${S}" height="${S}" rx="3" fill="${shades[level(r?.ms)]}" data-tip="${esc(fmtDay(iso))} · ${r ? `${dur(r.ms)}, ${t('plays', { n: r.plays })}` : t('cal.none')}"/>`;
+    if (d.getDate() === 1)
+      months += `<text x="${x}" y="11" fill="var(--faint)" font-size="11">${d.toLocaleDateString(I18N.locale, { month: 'short' })}</text>`;
+  }
+  const lab = t('cal.rows')
+    .map((l, i) => `<text x="0" y="${18 + i * (S + G) + 11}" fill="var(--faint)" font-size="11">${l}</text>`)
+    .join('');
+  const w = 30 + 54 * (S + G);
+  return `<svg width="${w}" height="${18 + 7 * (S + G)}" role="img" aria-label="${t('cal.aria', { y: year })}">${months}${lab}${cells}</svg>
+    <div class="legend" style="margin-top:10px">${t('cal.less')} ${shades.map((s) => `<i style="background:${s}"></i>`).join('')} ${t('cal.more')}</div>`;
+}
+
+const hFmt = (v) => `${new Intl.NumberFormat(I18N.locale, { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(v)} h`;
+function mountChart(sel, pts, unit) {
+  const el = $(sel, app);
+  if (!el || !pts.length) return;
+  const labels = pts.map((p) => (unit === 'month' ? fmtMonth(p.k) : fmtDate(`${p.k}T12:00:00`, { day: 'numeric', month: 'short' })));
+  const values = pts.map((p) => +hours(p.ms).toFixed(2));
+  if (pts.length <= 40)
+    Charts.bars(el, { labels, values, format: hFmt, tickFormat: (v) => `${v} h`, highlight: values.indexOf(Math.max(...values)) });
+  else Charts.line(el, { labels, values, name: t('chart.hours'), format: hFmt, tickFormat: (v) => `${v} h` });
+}
+const hourBars = (el, arr, format = hFmt, toValue = (v) => +hours(v).toFixed(2)) =>
+  Charts.bars(el, {
+    labels: arr.map((_, i) => `${i}:00`),
+    values: arr.map(toValue),
+    format,
+    tickFormat: (v) => `${v} h`,
+    highlight: arr.indexOf(Math.max(...arr)),
+    xAt: [0, 6, 12, 18, 23],
+  });
+
+function skeleton() {
+  app.innerHTML = `<div class="skeleton" aria-label="${t('loading')}"></div>`;
+}
+function failed(e) {
+  app.innerHTML = `${titlebar(t('error.title'))}<div class="panel"><p>${esc(e.message)}</p><p class="note">${t('error.hint')}</p></div>`;
+}
+
+// ---------- views ----------
+async function viewOverview() {
+  const r = range();
+  const o = await api(`/api/overview?from=${r.from}&to=${r.to}`);
+  const tt = o.totals,
+    p = o.previous,
+    cmp = state.unit !== 'all';
+  const spanDays = Math.max(1, Math.round((r.to - r.from) / DAY));
+  const unit = o.series.unit;
+  const pk = o.peaks,
+    ss = o.sessions.longest;
+  app.innerHTML = `<div class="enter">
+    ${titlebar(t('ov.title'), `${esc(rangeLabel())} · ${t('plays', { n: tt.plays })}`, periodControls())}
+    <section class="kpis" aria-label="${t('ov.title')}">
+      <div class="kpi"><div class="label">${t('kpi.time')}</div><div class="value hero">${dur(tt.ms, true)}</div><div class="delta">${cmp ? delta(tt.ms, p.ms, prevLabel()) : t('kpi.perDay', { d: dur(tt.ms / spanDays) })}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.plays')}</div><div class="value">${num(tt.plays)}</div><div class="delta">${cmp ? delta(tt.plays, p.plays, prevLabel()) : t('kpi.min30')}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.tracks')}</div><div class="value">${num(tt.tracks)}</div><div class="delta">${cmp ? delta(tt.tracks, p.tracks, prevLabel()) : ''}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.artists')}</div><div class="value">${num(tt.artists)}</div><div class="delta">${t('kpi.newInPeriod', { x: t('newN', { n: o.newArtists.count }) })}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.days')}</div><div class="value">${num(tt.days)}</div><div class="delta">${t('kpi.ofDays', { d: t('days', { n: spanDays }) })}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.streak')}</div><div class="value">${t('days', { n: o.streaks.current.len })}</div><div class="delta">${t('kpi.record', { d: t('days', { n: o.streaks.best.len || 0 }) })}</div></div>
+    </section>
+    <div class="grid">
+      <section class="panel s8"><header><h2>${t(`ov.hoursPer.${unit}`)}</h2><small>${t(`ov.highlight.${unit}`)}</small></header><div id="ch-series"></div></section>
+      <section class="panel s4"><header><h2>${t('ov.topArtists')}</h2><a href="#/top" data-tab="artists">${t('ov.see50')}</a></header>${rankList(o.topArtists, 'artist')}</section>
+      <section class="panel s4"><header><h2>${t('ov.topTracks')}</h2><a href="#/top" data-tab="tracks">${t('ov.see50')}</a></header>${rankList(o.topTracks, 'track')}</section>
+      <section class="panel s4"><header><h2>${t('ov.topAlbums')}</h2><a href="#/top" data-tab="albums">${t('ov.see50')}</a></header>${rankList(o.topAlbums, 'album')}</section>
+      <section class="panel s4"><header><h2>${t('ov.highlights')}</h2></header><div class="facts">
+        <div class="fact"><div class="label">${t('ov.bestDay')}</div><div class="value">${pk.day ? dur(pk.day.ms) : '—'}</div><div class="sub">${pk.day ? esc(fmtDay(pk.day.d)) : ''}</div></div>
+        <div class="fact"><div class="label">${t('ov.favHour')}</div><div class="value">${pk.hour ? `${pk.hour.h}:00 – ${pk.hour.h + 1}:00` : '—'}</div><div class="sub">${pk.hour ? t('ov.inThatHour', { d: dur(pk.hour.ms) }) : ''}</div></div>
+        <div class="fact"><div class="label">${t('ov.loop')}</div><div class="value">${pk.loop ? `<a href="${trackHref(pk.loop.track, pk.loop.artist)}">${esc(pk.loop.track)}</a>` : '—'}</div><div class="sub">${pk.loop ? t('ov.loopSub', { n: pk.loop.n, date: esc(fmtDate(`${pk.loop.d}T12:00:00`, { day: 'numeric', month: 'long' })) }) : ''}</div></div>
+        <div class="fact"><div class="label">${t('ov.longest')}</div><div class="value">${ss ? dur(ss.ms) : '—'}</div><div class="sub">${ss ? t('ov.longestSub', { songs: t('songs', { n: ss.tracks }), date: esc(fmtDate(ss.start, { day: 'numeric', month: 'short' })) }) : ''}</div></div>
+      </div></section>
+      <section class="panel s7"><header><h2>${t('ov.when')}</h2><small>${t('ov.whenSub')}</small></header>${heatmapHTML(o.heatmap)}</section>
+      <section class="panel s5"><header><h2>${t('ov.devices')}</h2><small>${t('ov.devicesSub')}</small></header>${o.habits.platforms.length ? shareRows(o.habits.platforms.map((x) => ({ ...x, name: deviceName(x.name) }))) : `<p class="empty">${t('ov.noDevices')}</p>`}</section>
+    </div></div>`;
+  bindPeriod();
+  app.querySelectorAll('[data-tab]').forEach(
+    (a) =>
+      (a.onclick = () => {
+        state.tab = a.dataset.tab;
+      }),
+  );
+  mountChart('#ch-series', o.series.points, unit);
+}
+
+async function viewTop() {
+  const r = range();
+  const o = await api(`/api/overview?from=${r.from}&to=${r.to}&by=${state.by}`);
+  const tabs = ['artists', 'tracks', 'albums'];
+  if (!tabs.includes(state.tab)) state.tab = 'artists';
+  const list = rankList(
+    state.tab === 'artists' ? o.topArtists : state.tab === 'tracks' ? o.topTracks : o.topAlbums,
+    { artists: 'artist', tracks: 'track', albums: 'album' }[state.tab],
+    { limit: 50, big: true },
+  );
+  app.innerHTML = `<div class="enter">
+    ${titlebar(t('top.title'), esc(rangeLabel()), periodControls())}
+    <section class="panel">
+      <header>
+        <div class="seg" role="tablist">${tabs.map((k) => `<button role="tab" data-tabk="${k}" class="${state.tab === k ? 'on' : ''}" aria-selected="${state.tab === k}">${t(`top.${k}`)}</button>`).join('')}</div>
+        <div class="seg" role="group" aria-label="${t('top.sortBy')}">
+          <button data-by="ms" class="${state.by === 'ms' ? 'on' : ''}">${t('top.byTime')}</button>
+          <button data-by="plays" class="${state.by === 'plays' ? 'on' : ''}">${t('top.byPlays')}</button></div>
+      </header>${list}
+    </section></div>`;
+  bindPeriod();
+  app.querySelectorAll('[data-tabk]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.tab = b.dataset.tabk;
+        render();
+      }),
+  );
+  app.querySelectorAll('[data-by]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.by = b.dataset.by;
+        render();
+      }),
+  );
+}
+
+async function viewHabits() {
+  const r = range();
+  const [o, cal] = await Promise.all([api(`/api/overview?from=${r.from}&to=${r.to}`), api(`/api/calendar?year=${state.year}`)]);
+  const h = o.habits,
+    byHour = Array(24).fill(0),
+    byDow = o.heatmap.map((row) => row.reduce((a, b) => a + b, 0));
+  o.heatmap.forEach((row) =>
+    row.forEach((v, i) => {
+      byHour[i] += v;
+    }),
+  );
+  const years = cal.years.map((y) => y.y);
+  if (!years.includes(state.year) && years.length) years.push(state.year);
+  const yt = cal.years.find((y) => y.y === state.year);
+  const st = o.streaks;
+  const ymd = (s) => esc(fmtDate(`${s}T12:00:00`));
+  app.innerHTML = `<div class="enter">
+    ${titlebar(t('hab.title'), esc(rangeLabel()), periodControls())}
+    <div class="grid">
+      <section class="panel s12"><header><h2>${t('hab.calendar', { y: state.year })}</h2>
+        <div class="controls"><small>${yt ? `${dur(yt.ms, true)} · ${t('plays', { n: yt.plays })}` : t('hab.noData')}</small>
+        <div class="seg">${years
+          .sort()
+          .map((y) => `<button data-year="${y}" class="${y === state.year ? 'on' : ''}">${y}</button>`)
+          .join('')}</div></div></header>
+        <div class="cal">${calendarSVG(cal.days, state.year)}</div></section>
+      <section class="panel s7"><header><h2>${t('hab.heatmap')}</h2><small>${esc(rangeLabel())}</small></header>${heatmapHTML(o.heatmap)}</section>
+      <section class="panel s5"><header><h2>${t('hab.streaks')}</h2><small>${t('hab.streaksSub')}</small></header><div class="facts">
+        <div class="fact"><div class="label">${t('hab.current')}</div><div class="value">${t('days', { n: st.current.len })}</div><div class="sub">${st.current.len ? t('hab.since', { date: ymd(st.current.start) }) : t('hab.startOne')}</div></div>
+        <div class="fact"><div class="label">${t('hab.best')}</div><div class="value">${t('days', { n: st.best.len || 0 })}</div><div class="sub">${st.best.start ? `${ymd(st.best.start)} – ${ymd(st.best.end)}` : ''}</div></div>
+        <div class="fact"><div class="label">${t('hab.totalDays')}</div><div class="value">${num(st.activeDays)}</div></div>
+        <div class="fact"><div class="label">${t('hab.sessions')}</div><div class="value">${num(o.sessions.count)}</div><div class="sub">${t('hab.sessionsSub')}</div></div>
+      </div></section>
+      <section class="panel s6"><header><h2>${t('hab.byHour')}</h2></header><div id="ch-hour"></div></section>
+      <section class="panel s6"><header><h2>${t('hab.byDow')}</h2></header><div id="ch-dow"></div></section>
+      <section class="panel s4"><header><h2>${t('hab.how')}</h2></header><div class="facts">
+        <div class="fact"><div class="label">${t('hab.skipped')}</div><div class="value">${pct(h.skipRate)}</div><div class="sub">${t('hab.skippedSub')}</div></div>
+        <div class="fact"><div class="label">${t('hab.shuffle')}</div><div class="value">${pct(h.shuffleRate)}</div></div>
+        <div class="fact"><div class="label">${t('hab.offline')}</div><div class="value">${pct(h.offlineRate, 1)}</div></div>
+        <div class="fact"><div class="label">${t('hab.avg')}</div><div class="value">${h.avgMs ? `${Math.floor(h.avgMs / 60000)}:${String(Math.round((h.avgMs % 60000) / 1000)).padStart(2, '0')}` : '—'}</div></div>
+      </div><p class="note" style="margin:14px 0 0">${t('hab.exportOnly')}</p></section>
+      <section class="panel s4"><header><h2>${t('hab.devices')}</h2></header>${h.platforms.length ? shareRows(h.platforms.map((x) => ({ ...x, name: deviceName(x.name) }))) : `<p class="empty">${t('hab.devicesNone')}</p>`}</section>
+      <section class="panel s4"><header><h2>${t('hab.sources')}</h2></header>${h.sources.length ? shareRows(h.sources.map((s) => ({ name: t(`src.${s.name}`), ms: s.n }))) : `<p class="empty">${t('empty.period')}</p>`}</section>
+    </div></div>`;
+  bindPeriod();
+  app.querySelectorAll('[data-year]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.year = Number(b.dataset.year);
+        render();
+      }),
+  );
+  hourBars($('#ch-hour', app), byHour);
+  Charts.bars($('#ch-dow', app), {
+    labels: t('dow.short'),
+    values: byDow.map((v) => +hours(v).toFixed(2)),
+    format: hFmt,
+    tickFormat: (v) => `${v} h`,
+    highlight: byDow.indexOf(Math.max(...byDow)),
+  });
+}
+
+async function viewDiscover() {
+  const r = range();
+  const [o, d] = await Promise.all([api(`/api/overview?from=${r.from}&to=${r.to}`), api('/api/discovery')]);
+  const months = d.perMonth.slice(-24);
+  const milestones = [
+    ...d.milestones
+      .slice(-3)
+      .reverse()
+      .map(
+        (m) =>
+          `<div class="fact"><div class="label">${t('dis.playN', { n: num(m.n) })}</div><div class="value">${esc(fmtDate(m.ts))}</div></div>`,
+      ),
+    ...d.hourMilestones
+      .slice(-3)
+      .reverse()
+      .map(
+        (m) =>
+          `<div class="fact"><div class="label">${t('dis.hoursN', { n: num(m.h) })}</div><div class="value">${esc(fmtDate(m.ts))}</div></div>`,
+      ),
+  ].join('');
+  app.innerHTML = `<div class="enter">
+    ${titlebar(t('dis.title'), esc(rangeLabel()), periodControls())}
+    <div class="grid">
+      <section class="panel s8"><header><h2>${t('dis.newPerMonth')}</h2><small>${t('dis.last24')}</small></header><div id="ch-new"></div></section>
+      <section class="panel s4"><header><h2>${t('dis.milestones')}</h2><small>${t('dis.allTime')}</small></header><div class="facts">${milestones || `<p class="empty">${t('dis.noMilestones')}</p>`}</div></section>
+      <section class="panel s6"><header><h2>${t('dis.newIn', { period: esc(inline(rangeLabel())) })}</h2><small>${t('firstTimeArtists', { n: o.newArtists.count })}</small></header>${rankList(o.newArtists.top, 'artist', { limit: 8, sub: (a) => t('dis.playsShort', { n: num(a.plays) }) })}</section>
+      <section class="panel s6"><header><h2>${t('dis.obsessions')}</h2><small>${t('dis.obsessionsSub')}</small></header>
+        ${o.obsessions.length ? `<ol class="rank">${o.obsessions.map((x, i) => `<li><a class="row" href="${trackHref(x.track, x.artist)}"><span class="n">${i + 1}</span>${cover(null, x.track)}<span class="t"><b>${esc(x.track)}</b><span>${esc(x.artist)}</span></span><span class="v"><b>${t('days', { n: x.len })}</b>${esc(fmtDate(`${x.start}T12:00:00`, { day: 'numeric', month: 'short' }))}</span></a></li>`).join('')}</ol>` : `<p class="empty">${t('dis.noObsessions')}</p>`}</section>
+      <section class="panel s6"><header><h2>${t('dis.forgotten')}</h2><small>${t('dis.forgottenSub')}</small></header>
+        ${
+          d.forgotten.length
+            ? `<ol class="rank">${d.forgotten
+                .slice(0, 8)
+                .map(
+                  (x, i) =>
+                    `<li><a class="row" href="${trackHref(x.name, x.artist)}"><span class="n">${i + 1}</span>${cover(x.image, x.name)}<span class="t"><b>${esc(x.name)}</b><span>${esc(x.artist)}</span></span><span class="v"><b>${t('times', { n: x.plays })}</b>${t('dis.lastPlayed', { date: esc(fmtDate(x.last, { month: 'short', year: 'numeric' })) })}</span></a></li>`,
+                )
+                .join('')}</ol>`
+            : `<p class="empty">${t('dis.noForgotten')}</p>`
+        }</section>
+      <section class="panel s6"><header><h2>${t('dis.latest')}</h2><small>${t('dis.latestSub')}</small></header>
+        ${
+          d.latest.length
+            ? `<ol class="rank">${d.latest
+                .slice(0, 8)
+                .map(
+                  (x, i) =>
+                    `<li><a class="row" href="${artistHref(x.name)}"><span class="n">${i + 1}</span>${cover(x.image, x.name, true)}<span class="t"><b>${esc(x.name)}</b><span>${t('dis.sinceDate', { date: esc(fmtDate(x.first)) })}</span></span><span class="v"><b>${dur(x.ms)}</b>${t('dis.inTotal')}</span></a></li>`,
+                )
+                .join('')}</ol>`
+            : `<p class="empty">${t('empty.period')}</p>`
+        }</section>
+    </div></div>`;
+  bindPeriod();
+  if (months.length)
+    Charts.bars($('#ch-new', app), {
+      labels: months.map((m) => fmtMonth(m.k)),
+      values: months.map((m) => m.n),
+      format: (v) => num(v),
+      highlight: months.length - 1,
+    });
+}
+
+async function viewArtist(name) {
+  const a = await api(`/api/artist?name=${encodeURIComponent(name)}`);
+  const lastDays = Math.round((Date.now() - a.last) / DAY);
+  app.innerHTML = `<div class="enter">
+    <div class="hero-card">${cover(a.image, a.name, true)}<div>
+      <div class="crumb"><a href="#/top" data-tab="artists">${t('art.crumb')}</a></div>
+      <h1>${esc(a.name)}</h1>
+      <p>${t('art.rank', { rank: num(a.rank), of: num(a.of) })}</p>
+      ${
+        a.genres.length
+          ? `<div class="chips">${a.genres
+              .slice(0, 5)
+              .map((g) => `<span class="chip">${esc(g)}</span>`)
+              .join('')}</div>`
+          : ''
+      }
+    </div></div>
+    <section class="kpis">
+      <div class="kpi"><div class="label">${t('kpi.time')}</div><div class="value hero">${dur(a.ms, true)}</div><div class="delta">${dur(a.ms)}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.plays')}</div><div class="value">${num(a.plays)}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.tracks')}</div><div class="value">${num(a.tracks)}</div></div>
+      <div class="kpi"><div class="label">${t('art.daysListening')}</div><div class="value">${num(a.days)}</div></div>
+      <div class="kpi"><div class="label">${t('art.first')}</div><div class="value small">${esc(fmtDate(a.first))}</div></div>
+      <div class="kpi"><div class="label">${t('art.last')}</div><div class="value small">${esc(fmtDate(a.last))}</div><div class="delta">${lastDays <= 0 ? t('art.today') : t('art.ago', { d: t('days', { n: lastDays }) })}</div></div>
+    </section>
+    <div class="grid">
+      <section class="panel s8"><header><h2>${t('art.hoursPerMonth')}</h2><small>${t('art.sinceFirst')}</small></header><div id="ch-m"></div></section>
+      <section class="panel s4"><header><h2>${t('art.whatHour')}</h2></header><div id="ch-h"></div></section>
+      <section class="panel s7"><header><h2>${t('art.topTracks')}</h2></header>${rankList(a.topTracks, 'track', { limit: 15, by: 'ms' })}</section>
+      <section class="panel s5"><header><h2>${t('art.albums')}</h2></header>${a.albums.length ? shareRows(a.albums) : `<p class="empty">${t('art.noAlbums')}</p>`}</section>
+    </div></div>`;
+  app.querySelectorAll('[data-tab]').forEach(
+    (x) =>
+      (x.onclick = () => {
+        state.tab = x.dataset.tab;
+      }),
+  );
+  mountChart('#ch-m', a.monthly, 'month');
+  hourBars($('#ch-h', app), a.hours);
+}
+
+async function viewTrack(artist, name) {
+  const tr = await api(`/api/track?name=${encodeURIComponent(name)}&artist=${encodeURIComponent(artist)}`);
+  app.innerHTML = `<div class="enter">
+    <div class="hero-card">${cover(tr.image, tr.name)}<div>
+      <div class="crumb"><a href="${artistHref(tr.artist)}">${esc(tr.artist)}</a>${tr.album ? ` · ${esc(tr.album)}` : ''}</div>
+      <h1>${esc(tr.name)}</h1>
+      <p>${t('trk.rank', { rank: num(tr.rank), of: num(tr.of) })}</p>
+      ${tr.uri ? `<div class="chips"><a class="chip" href="https://open.spotify.com/track/${esc(tr.uri.split(':').pop())}">${t('trk.open')}</a></div>` : ''}
+    </div></div>
+    <section class="kpis">
+      <div class="kpi"><div class="label">${t('kpi.plays')}</div><div class="value hero">${num(tr.plays)}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.time')}</div><div class="value">${dur(tr.ms, true)}</div><div class="delta">${dur(tr.ms)}</div></div>
+      <div class="kpi"><div class="label">${t('trk.daysListening')}</div><div class="value">${num(tr.days)}</div></div>
+      <div class="kpi"><div class="label">${t('trk.record')}</div><div class="value">${tr.maxDay ? t('times', { n: tr.maxDay.n }) : '—'}</div><div class="delta">${tr.maxDay ? esc(fmtDate(`${tr.maxDay.d}T12:00:00`)) : ''}</div></div>
+      <div class="kpi"><div class="label">${t('trk.skip')}</div><div class="value">${pct(tr.skipRate)}</div><div class="delta">${t('trk.skipSub')}</div></div>
+      <div class="kpi"><div class="label">${t('art.first')}</div><div class="value small">${esc(fmtDate(tr.first))}</div><div class="delta">${t('trk.firstSub', { date: esc(fmtDate(tr.last)) })}</div></div>
+    </section>
+    <div class="grid">
+      <section class="panel s8"><header><h2>${t('trk.perMonth')}</h2></header><div id="ch-m"></div></section>
+      <section class="panel s4"><header><h2>${t('trk.whatHour')}</h2></header><div id="ch-h"></div></section>
+    </div></div>`;
+  const m = tr.monthly;
+  Charts.line($('#ch-m', app), {
+    labels: m.map((x) => fmtMonth(x.k)),
+    values: m.map((x) => x.plays),
+    name: t('kpi.plays'),
+    format: (v) => num(v),
+  });
+  hourBars(
+    $('#ch-h', app),
+    tr.hours,
+    (v) => `${v} min`,
+    (v) => Math.round(v / 60000),
+  );
+}
+
+async function viewWrapped() {
+  const r = range();
+  const o = await api(`/api/overview?from=${r.from}&to=${r.to}`);
+  const tt = o.totals,
+    a = o.topArtists[0],
+    tr = o.topTracks[0],
+    pk = o.peaks;
+  const label = rangeLabel();
+  const top5 = (arr) =>
+    `<ol>${arr
+      .slice(0, 5)
+      .map((x, i) => `<li><span>${i + 1}</span><span>${esc(x.name)}</span></li>`)
+      .join('')}</ol>`;
+  const vsPrev =
+    state.unit !== 'all' && o.previous.ms
+      ? ` · ${contract(t('wr.vsPrev', { sign: tt.ms >= o.previous.ms ? '+' : '−', pct: pct(Math.abs(tt.ms - o.previous.ms) / o.previous.ms), label: prevLabel() }))}`
+      : '';
+  const mood = pk.hour
+    ? pk.hour.h < 6
+      ? 'wr.night'
+      : pk.hour.h < 12
+        ? 'wr.morning'
+        : pk.hour.h < 18
+          ? 'wr.afternoon'
+          : 'wr.evening'
+    : null;
+  const cards = !tt.plays
+    ? `<section class="panel"><p class="empty">${t('wr.empty')}</p></section>`
+    : `<div class="story">
+    <article class="card accent"><div class="k">${esc(label)}</div><div><div class="big">${num(Math.round(tt.ms / 60000))}</div><div class="mid">${t('wr.minutes')}</div></div><div class="k">${dur(tt.ms)} · ${t('plays', { n: tt.plays })}${vsPrev}</div></article>
+    <article class="card"><div class="k">${t('wr.artist')}</div>${cover(a.image, a.name, true)}<div><div class="mid">${esc(a.name)}</div><div class="k" style="margin-top:8px">${t('wr.artistShare', { d: dur(a.ms), pct: pct(a.ms / tt.ms) })}</div></div></article>
+    <article class="card"><div class="k">${t('wr.track')}</div>${cover(tr.image, tr.name)}<div><div class="mid">${esc(tr.name)}</div><div class="k" style="margin-top:8px">${esc(tr.artist)} · ${t('times', { n: tr.plays })}</div></div></article>
+    <article class="card"><div class="k">${t('wr.topArtists')}</div>${top5(o.topArtists)}<div class="k">${t('wr.inTotal', { x: t('artists', { n: tt.artists }) })}</div></article>
+    <article class="card"><div class="k">${t('wr.topTracks')}</div>${top5(o.topTracks)}<div class="k">${t('distinctSongs', { n: tt.tracks })}</div></article>
+    ${pk.loop ? `<article class="card"><div class="k">${t('wr.loop')}</div><div><div class="mid">${esc(pk.loop.track)}</div><div class="k" style="margin-top:8px">${esc(pk.loop.artist)}</div></div><div class="k">${t('wr.loopSub', { x: t('times', { n: pk.loop.n }), date: esc(fmtDate(`${pk.loop.d}T12:00:00`, { day: 'numeric', month: 'long' })) })}</div></article>` : ''}
+    <article class="card"><div class="k">${t('wr.bestDay')}</div><div><div class="big">${dur(pk.day.ms, true)}</div><div class="mid">${esc(cap(fmtDate(`${pk.day.d}T12:00:00`, { weekday: 'long', day: 'numeric', month: 'long' })))}</div></div><div class="k">${t('wr.thatDay', { x: t('plays', { n: pk.day.plays }) })}</div></article>
+    <article class="card"><div class="k">${t('wr.hour')}</div><div><div class="big">${pk.hour.h}:00</div><div class="mid">${t(mood)}</div></div><div class="k">${t('wr.hourSub', { d: dur(pk.hour.ms), a: pk.hour.h, b: pk.hour.h + 1 })}</div></article>
+    <article class="card"><div class="k">${t('wr.discoveries')}</div><div><div class="big">${num(o.newArtists.count)}</div><div class="mid">${o.newArtists.count === 1 ? t('wr.newArtist') : t('wr.newArtists')}</div></div><div class="k">${o.newArtists.top[0] ? t('wr.topNew', { name: esc(o.newArtists.top[0].name) }) : t('wr.known')}</div></article>
+  </div>`;
+  app.innerHTML = `<div class="enter">${titlebar(t('wr.title'), t('wr.sub', { period: esc(inline(label)) }), periodControls())}${cards}</div>`;
+  bindPeriod();
+}
+
+function logDetail(l) {
+  const [code, ...rest] = String(l.message || '').split(':');
+  const v = rest.join(':');
+  if (code === 'read') return t('log.read', { n: num(Number(v)) });
+  if (code === 'idle') return t('log.idle', { n: num(Number(v)) });
+  if (code === 'pc-restart') return t('log.pcRestart', { code: esc(v) });
+  if (code === 'import') return t('log.import', { name: esc(v) });
+  return esc(l.message);
+}
+
+async function viewSettings() {
+  const [s, cfg, info] = await Promise.all([api('/api/status'), api('/api/settings'), window.sonar?.appInfo?.() ?? null]);
+  state.settings = cfg;
+  const nudgeMsg = !s.nudgeConfigured
+    ? t('set.nudgeOff')
+    : s.nudgeError === 'session-expired'
+      ? `<span class="bad">${t('set.nudgeExpired')}</span>`
+      : s.nudgeError
+        ? `<span class="bad">${t('set.nudgeHttp', { code: esc(s.nudgeError.replace('http:', '')) })}</span>`
+        : s.nudgeOk
+          ? t('set.nudgeOk', { time: esc(fmtTime(s.nudgeOk)) })
+          : t('set.nudgeSoon');
+  app.innerHTML = `<div class="enter">
+    ${titlebar(t('set.title'), `${t('set.saved', { plays: t('plays', { n: s.bounds.n }) })}${s.bounds.first ? t('set.since', { date: esc(fmtDate(s.bounds.first)) }) : ''}`)}
+    <div class="grid">
+      <section class="panel s7"><header><h2>${t('set.import')}</h2></header>
+        <label class="drop" id="drop"><input type="file" id="file" accept=".json" multiple hidden>
+          ${t('set.drop')}<br><span class="note">${t('set.dropHint')}</span>
+        </label>
+        <p class="note" id="import-out" style="margin:12px 0 0">${t('set.importNote')}</p>
+      </section>
+      <section class="panel s5"><header><h2>${t('set.live')}</h2></header>
+        <div class="conn"><div><b><span class="dot ${s.pcActive ? 'ok' : ''}"></span>${t('set.pc')}</b>
+          <p>${!s.pcActive ? t('set.pcOff') : s.nowPlaying ? `${s.nowPlaying.playing ? t('set.playing') : t('set.paused')}: ${esc(s.nowPlaying.title)} · ${esc(s.nowPlaying.artist)}` : t('set.pcIdle')}<br>
+          <span class="note">${t('set.pcNote')}</span></p></div></div>
+        <div class="conn"><div><b><span class="dot ${s.listenbrainzUser ? 'ok' : ''}"></span>${t('set.lb')}</b>
+          <p>${s.listenbrainzUser ? t('set.lbOn', { user: esc(s.listenbrainzUser) }) : t('set.lbOff')}</p></div>
+          ${s.listenbrainzUser ? `<button class="btn" id="sync">${t('set.sync')}</button>` : ''}</div>
+        <div class="conn"><div><b><span class="dot ${s.nudgeConfigured && !s.nudgeError ? 'ok' : ''}"></span>${t('set.nudge')}</b><p>${nudgeMsg}</p></div></div>
+        <div class="conn"><div><b>${t('set.lastCheck')}</b><p>${s.lastSync ? `${esc(fmtDateTime(s.lastSync))} · ${s.lastAdded ? t('newListens', { n: s.lastAdded }) : t('set.noNew')}` : t('set.never')}</p></div></div>
+        <div class="conn"><div><b>${t('set.lastListen')}</b><p>${s.lastListen ? `${esc(s.lastListen.track)} · ${esc(s.lastListen.artist)}<br><span class="note">${esc(fmtDateTime(s.lastListen.ts))}</span>` : t('set.none')}</p></div></div>
+      </section>
+      <section class="panel s7"><header><h2>${t('set.connections')}</h2></header>
+        <form class="form" id="conn-form" autocomplete="off">
+          <label><span>${t('set.lbUser')}</span><input name="listenbrainzUser" value="${esc(cfg.listenbrainzUser)}" spellcheck="false"></label>
+          <label><span>${t('set.lfmUser')}</span><input name="lastfmUser" value="${esc(cfg.lastfmUser)}" spellcheck="false"></label>
+          <label class="wide"><span>${t('set.cookie')}</span><input name="listenbrainzCookie" type="password" placeholder="${cfg.hasListenbrainzCookie ? '••••••••••••' : ''}" spellcheck="false">
+            <small class="note">${cfg.hasListenbrainzCookie ? `${t('set.cookieSaved')} ` : ''}${t('set.cookieHint')}</small></label>
+          <div class="wide"><button class="btn primary" type="submit">${t('set.save')}</button></div>
+        </form>
+      </section>
+      <section class="panel s5"><header><h2>${t('set.app')}</h2></header>
+        <div class="conn"><div><b>${t('set.language')}</b></div>
+          <div class="seg" role="group" aria-label="${t('set.language')}">${['en', 'es'].map((l) => `<button data-lang="${l}" class="${I18N.lang === l ? 'on' : ''}">${t(`lang.${l}`)}</button>`).join('')}</div></div>
+        <div class="conn"><div><b>${t('set.launch')}</b><p>${t('set.launchHint')}</p></div>
+          <label class="switch"><input type="checkbox" id="launch" ${cfg.launchAtLogin === '1' ? 'checked' : ''}><span></span></label></div>
+        <div class="conn"><div><b>${t('set.backup')}</b><p>${t('set.backupHint')}</p></div><button class="btn" id="backup">${t('set.backupBtn')}</button></div>
+        <div class="conn"><div><b>${t('set.where')}</b><p>${t('set.whereHint')}</p></div><button class="btn" id="folder">${t('set.openFolder')}</button></div>
+        ${info ? `<p class="note" style="margin:10px 0 0">Sonar ${esc(info.version)}</p>` : ''}
+      </section>
+      <section class="panel s7"><header><h2>${t('set.log')}</h2></header>
+        ${
+          s.log.length
+            ? `<table class="log"><thead><tr><th>${t('set.when')}</th><th>${t('set.source')}</th><th class="num">${t('set.added')}</th><th>${t('set.detail')}</th></tr></thead><tbody>
+        ${s.log.map((l) => `<tr><td>${esc(fmtDateTime(l.at, { dateStyle: 'short', timeStyle: 'short' }))}</td><td>${esc(l.source)}</td><td class="num">${num(l.added)}</td><td>${logDetail(l)}</td></tr>`).join('')}</tbody></table>`
+            : `<p class="empty">${t('set.noLog')}</p>`
+        }
+      </section>
+      <section class="panel s5"><header><h2>${t('set.setup')}</h2></header><ol class="steps">
+        <li>${t('set.step1')}</li><li>${t('set.step2')}</li><li>${t('set.step3')}</li>
+      </ol></section>
+    </div></div>`;
+
+  const sb = $('#sync');
+  if (sb)
+    sb.onclick = async () => {
+      sb.disabled = true;
+      sb.textContent = t('set.syncing');
+      const r = await api('/api/sync', { method: 'POST' }).catch((e) => ({ error: e.message }));
+      toast(r.error ? r.error : r.busy ? t('set.busy') : t('newListens', { n: r.added || 0 }));
+      render();
+      refreshSidebar();
+    };
+  $('#conn-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = new FormData(e.target),
+      patch = { listenbrainzUser: f.get('listenbrainzUser'), lastfmUser: f.get('lastfmUser') };
+    if (f.get('listenbrainzCookie')) patch.listenbrainzCookie = f.get('listenbrainzCookie');
+    await api('/api/settings', { method: 'POST', body: JSON.stringify(patch) });
+    toast(t('set.savedOk'));
+    render();
+    refreshSidebar();
+  };
+  app.querySelectorAll('[data-lang]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        await api('/api/settings', { method: 'POST', body: JSON.stringify({ language: b.dataset.lang }) });
+        I18N.set(b.dataset.lang);
+        translateShell();
+        render();
+        refreshSidebar();
+      }),
+  );
+  $('#launch').onchange = (e) => window.sonar?.setLaunchAtLogin(e.target.checked);
+  $('#backup').onclick = async () => {
+    const r = await window.sonar?.backup();
+    if (r?.saved) toast(t('set.backupDone'));
+  };
+  $('#folder').onclick = () => window.sonar?.openDataFolder();
+
+  const drop = $('#drop'),
+    input = $('#file');
+  const handle = async (files) => {
+    const out = $('#import-out');
+    let total = 0;
+    for (const [i, f] of [...files].entries()) {
+      out.textContent = t('set.importing', { name: f.name, i: i + 1, n: files.length });
+      try {
+        const r = await api(`/api/import?name=${encodeURIComponent(f.name)}`, { method: 'POST', body: await f.text() });
+        total += r.added;
+      } catch (err) {
+        out.textContent = `${f.name}: ${err.message}`;
+        return;
+      }
+    }
+    state.bounds = null;
+    toast(t('set.imported', { x: t('plays', { n: total }) }));
+    render();
+    refreshSidebar();
+  };
+  input.onchange = () => input.files.length && handle(input.files);
+  drop.ondragover = (e) => {
+    e.preventDefault();
+    drop.classList.add('over');
+  };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => {
+    e.preventDefault();
+    drop.classList.remove('over');
+    handle(e.dataTransfer.files);
+  };
+}
+
+// ---------- router ----------
+const ROUTES = {
+  overview: viewOverview,
+  top: viewTop,
+  habits: viewHabits,
+  discover: viewDiscover,
+  wrapped: viewWrapped,
+  settings: viewSettings,
+};
+async function render() {
+  const [, view = 'overview', ...args] = location.hash.split('/');
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', a.dataset.nav === view));
+  if (!state.bounds) state.bounds = (await api('/api/status')).bounds;
+  if (!app.innerHTML) skeleton();
+  try {
+    if (view === 'artist') await viewArtist(decodeURIComponent(args[0]));
+    else if (view === 'track') await viewTrack(decodeURIComponent(args[0]), decodeURIComponent(args.slice(1).join('/')));
+    else if (!state.bounds.n && view !== 'settings') location.hash = '#/settings';
+    else await (ROUTES[view] || viewOverview)();
+  } catch (e) {
+    failed(e);
+  }
+}
+window.addEventListener('hashchange', () => {
+  app.innerHTML = '';
+  app.scrollTo(0, 0);
+  render();
+});
+
+// ---------- sidebar: texts, search and status ----------
+function translateShell() {
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    el.placeholder = t(el.dataset.i18nPlaceholder);
+  });
+  document.querySelectorAll('[data-i18n-label]').forEach((el) => {
+    el.setAttribute('aria-label', t(el.dataset.i18nLabel));
+    el.title = t(el.dataset.i18nLabel);
+  });
+}
+
+let searchT;
+const sInput = $('#search'),
+  sBox = $('#search-results');
+sInput.oninput = () => {
+  clearTimeout(searchT);
+  const q = sInput.value.trim();
+  if (q.length < 2) {
+    sBox.hidden = true;
+    return;
+  }
+  searchT = setTimeout(async () => {
+    const r = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    sBox.innerHTML =
+      (r.artists.length
+        ? `<h4>${t('search.artists')}</h4>${r.artists.map((a) => `<a href="${artistHref(a.name)}"><span>${esc(a.name)}</span><small>${dur(a.ms, true)}</small></a>`).join('')}`
+        : '') +
+        (r.tracks.length
+          ? `<h4>${t('search.tracks')}</h4>${r.tracks.map((x) => `<a href="${trackHref(x.name, x.artist)}"><span>${esc(x.name)} <small>${esc(x.artist)}</small></span><small>${dur(x.ms, true)}</small></a>`).join('')}`
+          : '') || `<p class="empty">${t('search.none')}</p>`;
+    sBox.hidden = false;
+  }, 180);
+};
+sInput.onkeydown = (e) => {
+  if (e.key === 'Enter') sBox.querySelector('a')?.click();
+  if (e.key === 'Escape') {
+    sBox.hidden = true;
+    sInput.blur();
+  }
+};
+sBox.onclick = () => {
+  sBox.hidden = true;
+  sInput.value = '';
+};
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.search')) sBox.hidden = true;
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
+    e.preventDefault();
+    sInput.focus();
+  }
+});
+
+async function refreshSidebar() {
+  try {
+    const s = await api('/api/status');
+    state.bounds = s.bounds;
+    const ago = s.bounds.last ? Math.floor((Date.now() - s.bounds.last) / DAY) : null;
+    const live = !!s.listenbrainzUser || s.pcActive;
+    $('#sync-status').innerHTML =
+      `<div><span class="dot ${live || (ago != null && ago <= 35) ? 'ok' : ''}"></span><b>${t('plays', { n: s.bounds.n })}</b></div>
+      ${
+        s.nowPlaying?.playing
+          ? `<span class="np">${t('sidebar.playing', { title: esc(s.nowPlaying.title) })}</span>`
+          : live
+            ? `${t('sidebar.live')}${s.lastSync ? ` · ${fmtTime(s.lastSync)}` : ''}`
+            : s.bounds.last
+              ? `${t('sidebar.until', { date: fmtDate(s.bounds.last) })}${ago > 35 ? `<br>${t('sidebar.old')}` : ''}`
+              : t('sidebar.empty')
+      }`;
+  } catch {
+    $('#sync-status').textContent = t('sidebar.down');
+  }
+}
+
+// tooltip for the heatmap and the calendar
+const tip = $('#tooltip');
+document.addEventListener('mouseover', (e) => {
+  const el = e.target.closest('[data-tip]');
+  if (!el) {
+    tip.hidden = true;
+    return;
+  }
+  tip.textContent = el.dataset.tip;
+  tip.hidden = false;
+});
+document.addEventListener('mousemove', (e) => {
+  if (!tip.hidden) {
+    tip.style.left = `${e.clientX + 12}px`;
+    tip.style.top = `${e.clientY + 14}px`;
+  }
+});
+
+function toast(msg) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+(async () => {
+  const cfg = await api('/api/settings').catch(() => ({ language: 'en' }));
+  I18N.set(cfg.language || 'en');
+  translateShell();
+  refreshSidebar();
+  setInterval(refreshSidebar, 15000);
+  render();
+})();

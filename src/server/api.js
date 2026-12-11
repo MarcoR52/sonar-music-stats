@@ -1,0 +1,79 @@
+// Sonar's internal API. The desktop app serves it through its own `sonar://` protocol: no network port is opened.
+const { db, DATA_DIR } = require('./db');
+const stats = require('./stats');
+const { importExport } = require('./importer');
+const listenbrainz = require('./listenbrainz');
+const images = require('./images');
+const pcwatch = require('./pcwatch');
+const settings = require('./settings');
+
+const SYNC_EVERY = 10 * 60000;
+const num = (v, d) => (v == null || v === '' ? d : Number(v));
+
+const routes = {
+  'GET /api/status': () => ({
+    ...listenbrainz.status(),
+    ...pcwatch.status(),
+    bounds: stats.bounds(),
+    log: db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT 15').all(),
+  }),
+  'GET /api/overview': (q) => stats.overview(num(q.get('from'), 0), num(q.get('to'), Date.now() + 1), q.get('by') || 'ms'),
+  'GET /api/calendar': (q) => stats.calendar(num(q.get('year'), new Date().getFullYear())),
+  'GET /api/artist': (q) => stats.artist(q.get('name') || ''),
+  'GET /api/track': (q) => stats.track(q.get('name') || '', q.get('artist') || ''),
+  'GET /api/discovery': () => stats.discovery(),
+  'GET /api/search': (q) => stats.search(q.get('q') || ''),
+  'GET /api/settings': () => settings.publicSettings(),
+  'POST /api/settings': async (q, body) => {
+    const s = settings.update(JSON.parse((await body()) || '{}'));
+    return s;
+  },
+  'POST /api/sync': async () => {
+    await listenbrainz.nudgeLastfm({ force: true }).catch(() => {});
+    return listenbrainz.sync();
+  },
+  'POST /api/import': async (q, body) => {
+    const r = importExport(JSON.parse(await body()), q.get('name') || 'export');
+    images.enrich().catch(() => {});
+    return r;
+  },
+};
+
+// Returns { status, body } with a JSON-serialisable body.
+async function handle(method, url, body) {
+  const route = routes[`${method} ${url.pathname}`];
+  if (!route) return { status: 404, body: { error: 'Not found' } };
+  try {
+    const out = await route(url.searchParams, body);
+    return out == null ? { status: 404, body: { error: 'Not found' } } : { status: 200, body: out };
+  } catch (e) {
+    console.error(e);
+    return { status: 500, body: { error: e.message } };
+  }
+}
+
+// Background work: live capture on this PC, plus ListenBrainz and artwork every 10 minutes.
+let timer = null;
+function startBackground() {
+  if (timer) return;
+  pcwatch.start();
+  const tick = () =>
+    listenbrainz
+      .nudgeLastfm()
+      .then((n) => {
+        if (n.ok) setTimeout(() => listenbrainz.sync().catch(() => {}), 4 * 60000);
+      })
+      .catch((e) => console.error('Last.fm nudge:', e.message))
+      .then(() => listenbrainz.sync())
+      .then(() => images.enrich())
+      .catch((e) => console.error(e));
+  tick();
+  timer = setInterval(tick, SYNC_EVERY);
+}
+
+// Consistent snapshot of the database for backups.
+function backupTo(file) {
+  db.exec(`VACUUM INTO '${String(file).replace(/'/g, "''")}'`);
+}
+
+module.exports = { handle, startBackground, backupTo, DATA_DIR };

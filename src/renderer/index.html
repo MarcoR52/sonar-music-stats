@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sonar</title>
+    <link rel="icon" type="image/png" href="/icons/sonar-64.png" />
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <aside class="sidebar">
+      <a class="brand" href="#/overview" aria-label="Sonar">
+        <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+          <circle cx="16" cy="16" r="4" fill="var(--accent)" />
+          <path
+            d="M8 24a11 11 0 0 1 0-16M24 8a11 11 0 0 1 0 16"
+            stroke="var(--accent)"
+            stroke-width="3"
+            fill="none"
+            stroke-linecap="round"
+          />
+        </svg>
+        <span>Sonar</span>
+      </a>
+      <div class="search">
+        <input
+          id="search"
+          type="search"
+          data-i18n-placeholder="search.placeholder"
+          data-i18n-label="search.placeholder"
+          autocomplete="off"
+        />
+        <div id="search-results" class="search-results" hidden></div>
+      </div>
+      <nav class="nav">
+        <a href="#/overview" data-nav="overview"
+          ><svg viewBox="0 0 24 24"><path d="M4 13h6V4H4zM14 20h6v-9h-6zM4 20h6v-3H4zM14 7h6V4h-6z" /></svg
+          ><span data-i18n="nav.overview"></span
+        ></a>
+        <a href="#/top" data-nav="top"
+          ><svg viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7" /></svg><span data-i18n="nav.top"></span
+        ></a>
+        <a href="#/habits" data-nav="habits"
+          ><svg viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="8" />
+            <path d="M12 8v4l3 2" /></svg
+          ><span data-i18n="nav.habits"></span
+        ></a>
+        <a href="#/discover" data-nav="discover"
+          ><svg viewBox="0 0 24 24">
+            <circle cx="11" cy="11" r="6" />
+            <path d="m20 20-4.5-4.5" /></svg
+          ><span data-i18n="nav.discover"></span
+        ></a>
+        <a href="#/wrapped" data-nav="wrapped"
+          ><svg viewBox="0 0 24 24">
+            <rect x="5" y="3" width="14" height="18" rx="2" />
+            <path d="M9 8h6M9 12h6M9 16h3" /></svg
+          ><span data-i18n="nav.wrapped"></span
+        ></a>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="sync" id="sync-status"></div>
+        <a class="settings" href="#/settings" data-nav="settings" data-i18n-label="nav.settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"
+            />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </a>
+      </div>
+    </aside>
+    <main id="app" tabindex="-1"></main>
+    <div id="tooltip" class="tooltip" hidden></div>
+    <script src="/i18n.js"></script>
+    <script src="/charts.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>

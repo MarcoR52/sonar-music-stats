@@ -1,0 +1,74 @@
+{
+  "name": "sonar-music-stats",
+  "productName": "Sonar",
+  "version": "1.0.0",
+  "description": "Your Spotify listening stats, on your desktop, kept forever.",
+  "author": "Marco",
+  "license": "MIT",
+  "private": true,
+  "homepage": "https://github.com/MarcoR52/sonar-music-stats",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MarcoR52/sonar-music-stats.git"
+  },
+  "main": "src/main/main.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "format": "prettier --write \"src/**/*.{js,css,html}\" \"test/**/*.js\" \"scripts/**/*.js\"",
+    "format:check": "prettier --check \"src/**/*.{js,css,html}\" \"test/**/*.js\" \"scripts/**/*.js\"",
+    "seed": "node scripts/dev/seed.js",
+    "screenshots": "node scripts/dev/screenshots.js",
+    "dist": "electron-builder --win",
+    "release": "electron-builder --win --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "prettier": "^3.6.2"
+  },
+  "build": {
+    "appId": "io.github.marcor52.sonar",
+    "productName": "Sonar",
+    "copyright": "Copyright © 2026 Marco",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "src/server/media-watch.ps1"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Sonar",
+      "artifactName": "Sonar-Setup-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "MarcoR52",
+        "repo": "sonar-music-stats",
+        "releaseType": "release"
+      }
+    ]
+  }
+}
