@@ -27,6 +27,7 @@ completo que puedes abrir cuando quieras.
 - **Tops:** tus 50 artistas, canciones y álbumes, por tiempo o por reproducciones, con portadas reales.
 - **Hábitos:** calendario anual estilo GitHub, mapa de calor por día y hora, rachas, sesiones, saltos, aleatorio y dispositivos.
 - **Descubrimiento:** artistas nuevos cada mes, hitos, "obsesiones" (días seguidos con una canción) y favoritas olvidadas.
+- **Historial:** cada escucha, día a día, con su hora, cuánto la escuchaste y de dónde llegó (este PC u otro dispositivo).
 - **Fichas de artista y canción:** evolución mes a mes, a qué hora suenan, primera y última escucha, y su puesto en tu historial.
 - **Wrapped cuando quieras:** tarjetas tipo historia de cualquier periodo, no solo en diciembre.
 - **Registro en directo:**

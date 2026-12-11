@@ -26,6 +26,7 @@ Spotify Wrapped comes once a year and most stats sites only show a short list. S
 - **Top lists:** your top 50 artists, songs and albums, by time or by plays, with real cover art.
 - **Habits:** a GitHub-style yearly calendar, a weekday × hour heatmap, streaks, sessions, skip rate, shuffle and devices.
 - **Discovery:** new artists per month, milestones, "obsessions" (days in a row on one song) and forgotten favourites.
+- **History:** every play, day by day, with its time, how long you listened and where it came from (this PC or another device).
 - **Artist and song pages:** monthly evolution, when you play them, first and last listen, and their all-time rank.
 - **Wrapped, whenever you want:** story-style cards for any period, not just December.
 - **Live capture:**

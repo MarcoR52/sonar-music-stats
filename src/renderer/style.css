@@ -1199,3 +1199,90 @@ code {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
   z-index: 5;
 }
+
+/* recently played and history */
+.plays {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.plays li .row {
+  display: grid;
+  grid-template-columns: 52px 40px 1fr auto 150px;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 8px;
+  margin: 0 -8px;
+  border-radius: var(--radius-s);
+}
+.plays li .row:hover {
+  background: var(--raised);
+}
+.plays .cover {
+  width: 40px;
+  height: 40px;
+}
+.plays .time {
+  color: var(--muted);
+  font-size: 13px;
+}
+.plays .t {
+  min-width: 0;
+}
+.plays .t b {
+  display: block;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plays .t span {
+  display: block;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plays .v {
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+.plays .skip {
+  color: var(--faint);
+}
+.via {
+  justify-self: end;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  background: var(--raised);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.via-pc {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.via-lb {
+  background: var(--active);
+  color: var(--text);
+}
+.grid .day + .day {
+  margin-top: 0;
+}
+.more-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--gap);
+}
+
+/* periodic refresh: no entrance animation */
+.quiet .enter > *,
+.quiet .picker {
+  animation: none !important;
+}

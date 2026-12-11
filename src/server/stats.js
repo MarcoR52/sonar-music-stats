@@ -128,7 +128,9 @@ function habits(from, to) {
     to,
   );
   const platforms = all(
-    `SELECT platform name, sum(ms) ms FROM plays WHERE ts >= ? AND ts < ? AND platform IS NOT NULL GROUP BY platform ORDER BY ms DESC`,
+    // ListenBrainz does not say which device played a song: those plays are grouped as "other devices".
+    `SELECT coalesce(platform, CASE WHEN source = 'listenbrainz' THEN 'elsewhere' END) name, sum(ms) ms
+     FROM plays WHERE ts >= ? AND ts < ? AND (platform IS NOT NULL OR source = 'listenbrainz') GROUP BY name ORDER BY ms DESC`,
     from,
     to,
   );
@@ -385,4 +387,17 @@ function search(q) {
   };
 }
 
-module.exports = { overview, bounds, calendar, artist, track, discovery, search };
+// Every play in a period, newest first, with where it came from. `before` pages through long periods.
+function recent(from, to, limit = 200, before = null) {
+  return all(
+    `SELECT p.ts, p.ms, p.track, p.artist, p.album, p.skipped, p.platform, p.source, coalesce(p.origin, p.source) origin, t.image
+     FROM plays p LEFT JOIN tracks t ON t.tkey = p.tkey
+     WHERE p.ts >= ? AND p.ts < ? AND p.ts < ? ORDER BY p.ts DESC LIMIT ?`,
+    from,
+    to,
+    before ?? to,
+    Math.min(1000, limit),
+  );
+}
+
+module.exports = { overview, bounds, calendar, artist, track, discovery, search, recent };

@@ -22,6 +22,13 @@ const routes = {
   'GET /api/artist': (q) => stats.artist(q.get('name') || ''),
   'GET /api/track': (q) => stats.track(q.get('name') || '', q.get('artist') || ''),
   'GET /api/discovery': () => stats.discovery(),
+  'GET /api/recent': (q) =>
+    stats.recent(
+      num(q.get('from'), 0),
+      num(q.get('to'), Date.now() + 1),
+      num(q.get('limit'), 200),
+      q.get('before') ? Number(q.get('before')) : null,
+    ),
   'GET /api/search': (q) => stats.search(q.get('q') || ''),
   'GET /api/settings': () => settings.publicSettings(),
   'POST /api/settings': async (q, body) => {
@@ -56,6 +63,8 @@ async function handle(method, url, body) {
 let timer = null;
 function startBackground() {
   if (timer) return;
+  // A song just played on this PC gets its cover and artist photo right away, not at the next 10-minute pass.
+  pcwatch.setOnSaved(() => setTimeout(() => images.enrich({ tracks: 5, artists: 5 }).catch(() => {}), 2000));
   pcwatch.start();
   const tick = () =>
     listenbrainz

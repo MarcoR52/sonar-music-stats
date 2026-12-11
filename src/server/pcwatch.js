@@ -13,6 +13,7 @@ let nowPlaying = null; // shown in the interface
 let active = false;
 let lastLine = 0;
 let saved = 0;
+let onSaved = () => {}; // set by the API: fetch the artwork of a song as soon as it is saved
 
 const keyOf = (p) => `${p.title}\u0001${p.artist}`;
 
@@ -34,7 +35,10 @@ function finish(reason) {
     source: 'pc',
     origin: 'pc',
   });
-  if (ok) saved++;
+  if (ok) {
+    saved++;
+    onSaved();
+  }
 }
 
 function onState(s) {
@@ -108,6 +112,10 @@ function start() {
   });
 }
 
+const setOnSaved = (fn) => {
+  onSaved = fn;
+};
+
 const status = () => ({ pcActive: active && Date.now() - lastLine < 15000, nowPlaying, pcSaved: saved });
 
-module.exports = { start, status };
+module.exports = { start, status, setOnSaved };

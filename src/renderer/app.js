@@ -400,7 +400,7 @@ function failed(e) {
 // ---------- views ----------
 async function viewOverview() {
   const r = range();
-  const o = await api(`/api/overview?from=${r.from}&to=${r.to}`);
+  const [o, latest] = await Promise.all([api(`/api/overview?from=${r.from}&to=${r.to}`), api('/api/recent?limit=10')]);
   const tt = o.totals,
     p = o.previous,
     cmp = state.unit !== 'all';
@@ -431,6 +431,7 @@ async function viewOverview() {
       </div></section>
       <section class="panel s7"><header><h2>${t('ov.when')}</h2><small>${t('ov.whenSub')}</small></header>${heatmapHTML(o.heatmap)}</section>
       <section class="panel s5"><header><h2>${t('ov.devices')}</h2><small>${t('ov.devicesSub')}</small></header>${o.habits.platforms.length ? shareRows(o.habits.platforms.map((x) => ({ ...x, name: deviceName(x.name) }))) : `<p class="empty">${t('ov.noDevices')}</p>`}</section>
+      <section class="panel s12"><header><h2>${t('rec.title')}</h2><a href="#/history">${t('rec.seeAll')}</a></header>${latest.length ? `<ol class="plays">${latest.map(playRow).join('')}</ol>` : `<p class="empty">${t('rec.empty')}</p>`}</section>
     </div></div>`;
   bindPeriod();
   app.querySelectorAll('[data-tab]').forEach(
@@ -867,6 +868,66 @@ async function viewSettings() {
   };
 }
 
+// ---------- history ----------
+const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000) % 60).padStart(2, '0')}`;
+const via = (p) => (p.origin === 'pc' ? 'pc' : p.source === 'listenbrainz' ? 'lb' : p.source === 'sample' ? 'sample' : 'export');
+function playRow(p) {
+  const v = via(p);
+  return `<li><a class="row" href="${trackHref(p.track, p.artist)}">
+    <span class="time">${esc(fmtTime(p.ts))}</span>${cover(p.image, p.track)}
+    <span class="t"><b>${esc(p.track)}</b><span>${esc(p.artist)}</span></span>
+    <span class="v">${mmss(p.ms)}${p.skipped ? ` · <span class="skip">${t('rec.skipped')}</span>` : ''}</span>
+    <span class="via via-${v}" ${v === 'lb' ? `title="${esc(t('rec.viaHint.lb'))}"` : ''}>${t(`rec.via.${v}`)}</span></a></li>`;
+}
+function dayTitle(ts) {
+  const d = new Date(ts),
+    today = new Date(),
+    y = new Date();
+  y.setDate(y.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return t('his.today');
+  if (d.toDateString() === y.toDateString()) return t('his.yesterday');
+  return cap(fmtDate(ts, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
+}
+const historyState = { rows: [], done: false };
+function historyHTML() {
+  let html = '',
+    day = '';
+  for (const p of historyState.rows) {
+    const k = new Date(p.ts).toDateString();
+    if (k !== day) {
+      html += `${day ? '</ol></section>' : ''}<section class="panel s12 day"><header><h2>${esc(dayTitle(p.ts))}</h2></header><ol class="plays">`;
+      day = k;
+    }
+    html += playRow(p);
+  }
+  return html + (day ? '</ol></section>' : '');
+}
+async function viewHistory() {
+  const r = range();
+  const tt = (await api(`/api/overview?from=${r.from}&to=${r.to}`)).totals;
+  historyState.rows = await api(`/api/recent?from=${r.from}&to=${r.to}&limit=300`);
+  historyState.done = historyState.rows.length < 300;
+  const draw = () => {
+    $('#history', app).innerHTML = historyState.rows.length
+      ? historyHTML()
+      : `<section class="panel s12"><p class="empty">${t('empty.period')}</p></section>`;
+    $('#more', app).hidden = historyState.done;
+  };
+  app.innerHTML = `<div class="enter">
+    ${titlebar(t('his.title'), t('his.sub', { plays: t('plays', { n: tt.plays }), period: esc(inline(rangeLabel())) }), periodControls())}
+    <div class="grid" id="history"></div>
+    <div class="more-wrap"><button class="btn" id="more" hidden>${t('his.more')}</button></div></div>`;
+  bindPeriod();
+  draw();
+  $('#more', app).onclick = async () => {
+    const last = historyState.rows[historyState.rows.length - 1];
+    const next = await api(`/api/recent?from=${r.from}&to=${r.to}&limit=300&before=${last.ts}`);
+    historyState.rows.push(...next);
+    historyState.done = next.length < 300;
+    draw();
+  };
+}
+
 // ---------- router ----------
 const ROUTES = {
   overview: viewOverview,
@@ -874,6 +935,7 @@ const ROUTES = {
   habits: viewHabits,
   discover: viewDiscover,
   wrapped: viewWrapped,
+  history: viewHistory,
   settings: viewSettings,
 };
 async function render() {
@@ -890,6 +952,32 @@ async function render() {
     failed(e);
   }
 }
+// Redraws the open section in place: no entrance animation and the scroll position is kept. Skipped while the user
+// is typing, has the period picker open or is paging through the history, so nothing is interrupted.
+let refreshing = false;
+async function quietRefresh() {
+  const picker = $('#picker', app);
+  const busy =
+    document.activeElement?.matches('input, textarea, select') ||
+    (picker && !picker.hidden) ||
+    (location.hash.startsWith('#/history') && historyState.rows.length > 300);
+  if (busy || refreshing || document.hidden) return;
+  refreshing = true;
+  const top = app.scrollTop;
+  document.body.classList.add('quiet');
+  try {
+    await render();
+    // Drop the entrance-animation class from the redrawn section before the browser paints it, so the animation
+    // never starts (removing only the `quiet` class afterwards would start it).
+    app.querySelector('.enter')?.classList.remove('enter');
+  } finally {
+    app.scrollTop = top;
+    document.body.classList.remove('quiet');
+    refreshing = false;
+  }
+}
+setInterval(quietRefresh, 30000);
+
 window.addEventListener('hashchange', () => {
   app.innerHTML = '';
   app.scrollTo(0, 0);
@@ -956,7 +1044,11 @@ document.addEventListener('keydown', (e) => {
 async function refreshSidebar() {
   try {
     const s = await api('/api/status');
+    // New plays arrived (from this PC, ListenBrainz or an import): redraw the open section so it shows them,
+    // unless the user is typing in a field or has the period picker open.
+    const grew = state.bounds && s.bounds.n !== state.bounds.n;
     state.bounds = s.bounds;
+    if (grew) quietRefresh();
     const ago = s.bounds.last ? Math.floor((Date.now() - s.bounds.last) / DAY) : null;
     const live = !!s.listenbrainzUser || s.pcActive;
     $('#sync-status').innerHTML =
