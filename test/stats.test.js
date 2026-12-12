@@ -76,3 +76,32 @@ test('history: days newest first, ten songs each and paged by day', () => {
     [b.day],
   );
 });
+
+test('overview: only the requested statistics are computed', () => {
+  play(at(1, 9));
+  const full = stats.overview(0, Date.now() + 1);
+  const some = stats.overview(0, full.to, 'ms', ['totals', 'streaks', 'nope']);
+  assert.deepEqual(Object.keys(some), ['from', 'to', 'totals', 'streaks']);
+  assert.deepEqual(some.totals, full.totals);
+});
+
+test('musical age: the five release years heard most count as the music of your 18', () => {
+  db.exec('DELETE FROM tracks');
+  const year = db.prepare('INSERT OR REPLACE INTO tracks(tkey, year) VALUES (?,?)');
+  const now = new Date().getFullYear();
+  [2004, 2005, 2006, 2007, 2008, 2020].forEach((y, i) => {
+    play(at(1, 9) + i * 300000, { track: `Y${y}` });
+    year.run(`y${y}|a`, y);
+  });
+  const { age, from, to } = stats.musicalAge(0, Date.now() + 1);
+  assert.deepEqual([from, to, age], [2004, 2008, 18 + now - 2006]);
+  for (let i = 0; i < 7; i++) play(at(1, 15) + i * 300000, { track: `Unknown ${i}` });
+  assert.equal(stats.musicalAge(0, Date.now() + 1), null); // less than half known
+});
+
+test('wrapped: an empty period and a normal one both work', () => {
+  assert.equal(stats.wrapped(0, 1).totals.plays, 0);
+  play(at(1, 9));
+  const w = stats.wrapped(0, Date.now() + 1);
+  assert.deepEqual([w.totals.plays, w.tracks.length, w.streak.len, w.hours.filter(Boolean).length], [1, 1, 1, 1]);
+});

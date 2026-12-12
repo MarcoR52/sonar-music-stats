@@ -111,3 +111,15 @@ test('dates covered by the Spotify export are left to the export', () => {
     ['x', 'y', 'b'],
   );
 });
+
+test('a long history is rebuilt quickly', () => {
+  const listens = [];
+  for (let i = 1; i <= 20000; i++) {
+    const tkey = `song ${i % 500}`;
+    listens.push({ kind: 'lastfm', ts: i * 200000, dur: 0, tkey }, { kind: 'spotify', ts: i * 200000 + 190000, dur: 190000, tkey });
+  }
+  const t = performance.now();
+  const { plays } = buildTimeline(listens);
+  assert.equal(plays.length, 20000);
+  assert.ok(performance.now() - t < 3000); // comparing every listen with all the others took about 8 s
+});

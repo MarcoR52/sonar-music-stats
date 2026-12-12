@@ -11,6 +11,8 @@ const startHidden = process.argv.includes('--hidden');
 // A custom data folder (tests, screenshots) also isolates Electron's own files from the installed app.
 if (process.env.SONAR_DATA_DIR) app.setPath('userData', process.env.SONAR_DATA_DIR);
 if (!process.env.SONAR_SCREENSHOTS && !app.requestSingleInstanceLock()) app.quit();
+// A window covered by others stops painting: the screenshots would repeat the previous section.
+if (process.env.SONAR_SCREENSHOTS) app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 
 // Data lives in the user's profile (%APPDATA%\Sonar), set before the server modules load.
 process.env.SONAR_DATA_DIR = process.env.SONAR_DATA_DIR || app.getPath('userData');
@@ -34,6 +36,16 @@ function serve(request) {
         ({ status, body }) =>
           new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } }),
       );
+  }
+  // Covers as if they were Sonar's own files: the share image of Wrapped can only be exported that way.
+  if (url.pathname === '/art') {
+    const art = url.searchParams.get('u') || '';
+    if (!api.knownArt(art)) return new Response('Not found', { status: 404 });
+    if (!url.searchParams.has('big')) return net.fetch(art);
+    return net
+      .fetch(api.bigArt(art))
+      .then((r) => (r.ok ? r : net.fetch(art)))
+      .catch(() => net.fetch(art));
   }
   const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
   const file = path.normalize(path.join(RENDERER, rel));
@@ -151,6 +163,11 @@ async function captureScreenshots(dir) {
       `localStorage.setItem('sonar-period', JSON.stringify({unit:'${process.env.SONAR_UNIT || 'month'}'})); location.hash='${hash}'; true`,
     );
     await wait(2200);
+    // The story is captured on one of its screens instead of its cover.
+    if (name === 'wrapped') {
+      await win.webContents.executeJavaScript("typeof wrActive === 'object' && wrActive?.show('summary'); true");
+      await wait(400);
+    }
     const img = await win.webContents.capturePage();
     fs.writeFileSync(path.join(dir, `${name}${lang === 'en' ? '' : `.${lang}`}.png`), img.toPNG());
   }

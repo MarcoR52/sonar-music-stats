@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS sync_log (
 // Exact origin of each play (export, lb-spotify, lb-lastfm, pc…): tells duplicates apart from real repeats
 if (!db.prepare("SELECT 1 FROM pragma_table_info('plays') WHERE name='origin'").get()) db.exec('ALTER TABLE plays ADD COLUMN origin TEXT');
 
+// Release year of each song (see years.js)
+if (!db.prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name='year'").get())
+  db.exec('ALTER TABLE tracks ADD COLUMN year INTEGER; ALTER TABLE tracks ADD COLUMN year_fetched INTEGER');
+
 // Older plays without credits: credit their artist as it is.
 db.exec(`INSERT INTO credits(play_id, akey, name, pos) SELECT id, akey, artist, 0 FROM plays p
   WHERE NOT EXISTS (SELECT 1 FROM credits c WHERE c.play_id = p.id)`);
@@ -95,10 +99,12 @@ for (const r of db.prepare('SELECT DISTINCT akey FROM credits').all())
 // Duplicate = the same song reported by another source less than one song length away (each service uses a
 // different time: start or end), or by the same source almost at the same moment. Two plays in a row from the
 // same source are a real repeat and both count.
-const findDup = db.prepare(`SELECT id, uri FROM plays WHERE tkey = ?1 AND (
+// No play lasts a day: looking only one day around lets the (tkey, ts) index skip the rest of a song's plays.
+const findDup = db.prepare(`SELECT id, uri FROM plays WHERE tkey = ?1 AND ts BETWEEN ?3 - 86400000 AND ?3 + 86400000 AND (
     (coalesce(origin, source) <> ?2 AND abs(ts - ?3) <= max(?5, ms + 90000)) OR ts BETWEEN ?3 - 60000 AND ?3 + 60000)
   ORDER BY abs(ts - ?3) LIMIT 1`);
-const findOwn = db.prepare(`SELECT id, uri FROM plays WHERE tkey = ?1 AND source <> 'listenbrainz' AND abs(ts - ?2) <= 60000 LIMIT 1`);
+const findOwn = db.prepare(`SELECT id, uri FROM plays WHERE tkey = ?1 AND source <> 'listenbrainz'
+  AND ts BETWEEN ?2 - 60000 AND ?2 + 60000 LIMIT 1`);
 const insertStmt = db.prepare(`INSERT INTO plays
   (ts,ms,track,artist,akey,tkey,album,uri,platform,country,reason_start,reason_end,shuffle,skipped,offline,source,est,origin)
   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -106,7 +112,7 @@ const insertCredit = db.prepare('INSERT INTO credits(play_id, akey, name, pos) V
 const upgradeDup = db.prepare(
   'UPDATE plays SET uri=?, artist=?, album=coalesce(?, album), ms=CASE WHEN est=1 THEN ? ELSE ms END, est=0 WHERE id=?',
 );
-const dropLive = db.prepare(`DELETE FROM plays WHERE tkey = ?1 AND source = 'listenbrainz'
+const dropLive = db.prepare(`DELETE FROM plays WHERE tkey = ?1 AND ts BETWEEN ?2 - 86400000 AND ?3 + 60000 AND source = 'listenbrainz'
   AND (abs(ts - ?2) <= 60000 OR (ts < ?3 AND ts + ms > ?2))`);
 const dropCredits = db.prepare('DELETE FROM credits WHERE play_id=?');
 // Stores the artist's Spotify id; when it is new, the artist photo is fetched again.

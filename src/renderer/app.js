@@ -23,6 +23,8 @@ function dur(ms, short = false) {
   if (h >= 100 || short) return `${num(Math.round(m / 60))} h`;
   return r ? `${h} h ${r} min` : `${h} h`;
 }
+// The long form of a time, only when it says more than the short one
+const exact = (ms) => (dur(ms) === dur(ms, true) ? '' : dur(ms));
 const fmtDate = (d, o = { day: 'numeric', month: 'short', year: 'numeric' }) => new Date(d).toLocaleDateString(I18N.locale, o);
 const fmtDay = (iso) => fmtDate(new Date(`${iso}T12:00:00`), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const fmtMonth = (k) => new Date(`${k}-01T12:00:00`).toLocaleDateString(I18N.locale, { month: 'short', year: '2-digit' });
@@ -51,13 +53,15 @@ function hue(s) {
   for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360;
   return h;
 }
+// The letter of a name without picture: its first letter or digit, or its first symbol (an emoji is one symbol).
+function initial(name) {
+  const plain = String(name || '?').replace(/^(the|los|las|el|la)\s+/i, '');
+  return (plain.match(/[\p{L}\p{N}]/u)?.[0] || [...plain][0] || '?').toUpperCase();
+}
 function cover(img, name, round = false) {
   if (img) return `<img class="cover${round ? ' round' : ''}" src="${esc(img)}" alt="" loading="lazy">`;
-  const ini = String(name || '?')
-    .replace(/^(the|los|las|el|la)\s+/i, '')
-    .slice(0, 1)
-    .toUpperCase();
-  return `<div class="cover ph${round ? ' round' : ''}" style="background:hsl(${hue(name)} 42% 74%)" aria-hidden="true">${esc(ini)}</div>`;
+
+  return `<div class="cover ph${round ? ' round' : ''}" style="background:hsl(${hue(name)} 42% 74%)" aria-hidden="true">${esc(initial(name))}</div>`;
 }
 const artistHref = (a) => `#/artist/${encodeURIComponent(a)}`;
 const trackHref = (tr, a) => `#/track/${encodeURIComponent(a)}/${encodeURIComponent(tr)}`;
@@ -336,7 +340,7 @@ function rankList(items, kind, { limit = 5, big = false, by = state.by, sub = nu
 
 function shareRows(rows) {
   const total = rows.reduce((s, r) => s + r.ms, 0) || 1;
-  return `<div class="share">${rows.map((r) => `<div class="row"><span>${esc(r.name)}</span><span class="track"><i style="width:${(r.ms / rows[0].ms) * 100}%"></i></span><span class="pct">${pct(r.share ?? r.ms / total)}</span></div>`).join('')}</div>`;
+  return `<div class="share">${rows.map((r) => `<div class="row"><span title="${esc(r.name)}">${esc(r.name)}</span><span class="track"><i style="width:${(r.ms / rows[0].ms) * 100}%"></i></span><span class="pct">${pct(r.share ?? r.ms / total)}</span></div>`).join('')}</div>`;
 }
 // "uk garage" → "UK garage", "k-pop" → "K-pop", "alternative r&b" → "Alternative R&B"
 const genreName = (g) => cap(g.replace(/\b(uk|us|edm|idm|r&b|dj|ebm)\b/g, (m) => m.toUpperCase()));
@@ -398,15 +402,29 @@ function mountChart(sel, pts, unit) {
     Charts.bars(el, { labels, values, format: hFmt, tickFormat: (v) => `${v} h`, highlight: values.indexOf(Math.max(...values)) });
   else Charts.line(el, { labels, values, name: t('chart.hours'), format: hFmt, tickFormat: (v) => `${v} h` });
 }
-const hourBars = (el, arr, format = hFmt, toValue = (v) => +hours(v).toFixed(2)) =>
+// Hours of the day. Short times are shown in minutes.
+const hourBars = (el, arr) => {
+  const inMinutes = Math.max(...arr) < 2 * 3600000;
+  const format = inMinutes ? (v) => `${num(v)} min` : hFmt;
+  const toValue = inMinutes ? (v) => Math.round(v / 60000) : (v) => +hours(v).toFixed(2);
   Charts.bars(el, {
     labels: arr.map((_, i) => `${i}:00`),
     values: arr.map(toValue),
     format,
-    tickFormat: (v) => `${v} h`,
+    tickFormat: (v) => `${num(v)} ${inMinutes ? 'min' : 'h'}`,
     highlight: arr.indexOf(Math.max(...arr)),
     xAt: [0, 6, 12, 18, 23],
   });
+};
+// Big figures get smaller until they fit in their box.
+function fitFigures() {
+  for (const el of app.querySelectorAll('.kpi .value')) {
+    el.style.fontSize = '';
+    const over = el.scrollWidth / el.clientWidth;
+    if (over > 1) el.style.fontSize = `${Math.max(13, Math.floor((parseFloat(getComputedStyle(el).fontSize) / over) * 0.98))}px`;
+  }
+}
+window.addEventListener('resize', fitFigures);
 
 function skeleton() {
   app.innerHTML = `<div class="skeleton" aria-label="${t('loading')}"></div>`;
@@ -416,9 +434,15 @@ function failed(e) {
 }
 
 // ---------- views ----------
+// Asks only for the statistics a section shows.
+const stats = (r, only, by = 'ms') => api(`/api/overview?from=${r.from}&to=${r.to}&by=${by}&only=${only}`);
+
 async function viewOverview() {
   const r = range();
-  const [o, latest] = await Promise.all([api(`/api/overview?from=${r.from}&to=${r.to}`), api('/api/recent?limit=10')]);
+  const [o, latest] = await Promise.all([
+    stats(r, 'totals,previous,series,peaks,sessions,newArtists,streaks,topArtists,topTracks,topAlbums,heatmap,habits'),
+    api('/api/recent?limit=10'),
+  ]);
   const tt = o.totals,
     p = o.previous,
     cmp = state.unit !== 'all';
@@ -463,9 +487,10 @@ async function viewOverview() {
 
 async function viewTop() {
   const r = range();
-  const o = await api(`/api/overview?from=${r.from}&to=${r.to}&by=${state.by}`);
   const tabs = ['artists', 'tracks', 'albums', 'genres'];
   if (!tabs.includes(state.tab)) state.tab = 'artists';
+  const part = { artists: 'topArtists', tracks: 'topTracks', albums: 'topAlbums', genres: 'topGenres,totals' }[state.tab];
+  const o = await stats(r, part, state.by);
   const [items, kind] = {
     artists: [o.topArtists, 'artist'],
     tracks: [o.topTracks, 'track'],
@@ -505,7 +530,7 @@ async function viewTop() {
 
 async function viewHabits() {
   const r = range();
-  const [o, cal] = await Promise.all([api(`/api/overview?from=${r.from}&to=${r.to}`), api(`/api/calendar?year=${state.year}`)]);
+  const [o, cal] = await Promise.all([stats(r, 'habits,heatmap,streaks,sessions'), api(`/api/calendar?year=${state.year}`)]);
   const h = o.habits,
     byHour = Array(24).fill(0),
     byDow = o.heatmap.map((row) => row.reduce((a, b) => a + b, 0));
@@ -567,7 +592,7 @@ async function viewHabits() {
 
 async function viewDiscover() {
   const r = range();
-  const [o, d] = await Promise.all([api(`/api/overview?from=${r.from}&to=${r.to}`), api('/api/discovery')]);
+  const [o, d] = await Promise.all([stats(r, 'newArtists,obsessions'), api('/api/discovery')]);
   const months = d.perMonth.slice(-24);
   const milestones = [
     ...d.milestones
@@ -646,7 +671,7 @@ async function viewArtist(name) {
       }
     </div></div>
     <section class="kpis">
-      <div class="kpi"><div class="label">${t('kpi.time')}</div><div class="value hero">${dur(a.ms, true)}</div><div class="delta">${dur(a.ms)}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.time')}</div><div class="value hero">${dur(a.ms, true)}</div><div class="delta">${exact(a.ms)}</div></div>
       <div class="kpi"><div class="label">${t('kpi.plays')}</div><div class="value">${num(a.plays)}</div></div>
       <div class="kpi"><div class="label">${t('kpi.tracks')}</div><div class="value">${num(a.tracks)}</div></div>
       <div class="kpi"><div class="label">${t('art.daysListening')}</div><div class="value">${num(a.days)}</div></div>
@@ -680,7 +705,7 @@ async function viewTrack(artist, name) {
     </div></div>
     <section class="kpis">
       <div class="kpi"><div class="label">${t('kpi.plays')}</div><div class="value hero">${num(tr.plays)}</div></div>
-      <div class="kpi"><div class="label">${t('kpi.time')}</div><div class="value">${dur(tr.ms, true)}</div><div class="delta">${dur(tr.ms)}</div></div>
+      <div class="kpi"><div class="label">${t('kpi.time')}</div><div class="value">${dur(tr.ms, true)}</div><div class="delta">${exact(tr.ms)}</div></div>
       <div class="kpi"><div class="label">${t('trk.daysListening')}</div><div class="value">${num(tr.days)}</div></div>
       <div class="kpi"><div class="label">${t('trk.record')}</div><div class="value">${tr.maxDay ? t('times', { n: tr.maxDay.n }) : '—'}</div><div class="delta">${tr.maxDay ? esc(fmtDate(`${tr.maxDay.d}T12:00:00`)) : ''}</div></div>
       <div class="kpi"><div class="label">${t('trk.skip')}</div><div class="value">${pct(tr.skipRate)}</div><div class="delta">${t('trk.skipSub')}</div></div>
@@ -697,55 +722,7 @@ async function viewTrack(artist, name) {
     name: t('kpi.plays'),
     format: (v) => num(v),
   });
-  hourBars(
-    $('#ch-h', app),
-    tr.hours,
-    (v) => `${v} min`,
-    (v) => Math.round(v / 60000),
-  );
-}
-
-async function viewWrapped() {
-  const r = range();
-  const o = await api(`/api/overview?from=${r.from}&to=${r.to}`);
-  const tt = o.totals,
-    a = o.topArtists[0],
-    tr = o.topTracks[0],
-    pk = o.peaks;
-  const label = rangeLabel();
-  const top5 = (arr) =>
-    `<ol>${arr
-      .slice(0, 5)
-      .map((x, i) => `<li><span>${i + 1}</span><span>${esc(x.name)}</span></li>`)
-      .join('')}</ol>`;
-  const vsPrev =
-    state.unit !== 'all' && o.previous.ms
-      ? ` · ${contract(t('wr.vsPrev', { sign: tt.ms >= o.previous.ms ? '+' : '−', pct: pct(Math.abs(tt.ms - o.previous.ms) / o.previous.ms), label: prevLabel() }))}`
-      : '';
-  const mood = pk.hour
-    ? pk.hour.h < 6
-      ? 'wr.night'
-      : pk.hour.h < 12
-        ? 'wr.morning'
-        : pk.hour.h < 18
-          ? 'wr.afternoon'
-          : 'wr.evening'
-    : null;
-  const cards = !tt.plays
-    ? `<section class="panel"><p class="empty">${t('wr.empty')}</p></section>`
-    : `<div class="story">
-    <article class="card accent"><div class="k">${esc(label)}</div><div><div class="big">${num(Math.round(tt.ms / 60000))}</div><div class="mid">${t('wr.minutes')}</div></div><div class="k">${dur(tt.ms)} · ${t('plays', { n: tt.plays })}${vsPrev}</div></article>
-    <article class="card"><div class="k">${t('wr.artist')}</div>${cover(a.image, a.name, true)}<div><div class="mid">${esc(a.name)}</div><div class="k" style="margin-top:8px">${t('wr.artistShare', { d: dur(a.ms), pct: pct(a.ms / tt.ms) })}</div></div></article>
-    <article class="card"><div class="k">${t('wr.track')}</div>${cover(tr.image, tr.name)}<div><div class="mid">${esc(tr.name)}</div><div class="k" style="margin-top:8px">${esc(tr.artist)} · ${t('times', { n: tr.plays })}</div></div></article>
-    <article class="card"><div class="k">${t('wr.topArtists')}</div>${top5(o.topArtists)}<div class="k">${t('wr.inTotal', { x: t('artists', { n: tt.artists }) })}</div></article>
-    <article class="card"><div class="k">${t('wr.topTracks')}</div>${top5(o.topTracks)}<div class="k">${t('distinctSongs', { n: tt.tracks })}</div></article>
-    ${pk.loop ? `<article class="card"><div class="k">${t('wr.loop')}</div><div><div class="mid">${esc(pk.loop.track)}</div><div class="k" style="margin-top:8px">${esc(pk.loop.artist)}</div></div><div class="k">${t('wr.loopSub', { x: t('times', { n: pk.loop.n }), date: esc(fmtDate(`${pk.loop.d}T12:00:00`, { day: 'numeric', month: 'long' })) })}</div></article>` : ''}
-    <article class="card"><div class="k">${t('wr.bestDay')}</div><div><div class="big">${dur(pk.day.ms, true)}</div><div class="mid">${esc(cap(fmtDate(`${pk.day.d}T12:00:00`, { weekday: 'long', day: 'numeric', month: 'long' })))}</div></div><div class="k">${t('wr.thatDay', { x: t('plays', { n: pk.day.plays }) })}</div></article>
-    <article class="card"><div class="k">${t('wr.hour')}</div><div><div class="big">${pk.hour.h}:00</div><div class="mid">${t(mood)}</div></div><div class="k">${t('wr.hourSub', { d: dur(pk.hour.ms), a: pk.hour.h, b: pk.hour.h + 1 })}</div></article>
-    <article class="card"><div class="k">${t('wr.discoveries')}</div><div><div class="big">${num(o.newArtists.count)}</div><div class="mid">${o.newArtists.count === 1 ? t('wr.newArtist') : t('wr.newArtists')}</div></div><div class="k">${o.newArtists.top[0] ? t('wr.topNew', { name: esc(o.newArtists.top[0].name) }) : t('wr.known')}</div></article>
-  </div>`;
-  app.innerHTML = `<div class="${pageClass}">${titlebar(t('wr.title'), t('wr.sub', { period: esc(inline(label)) }), periodControls())}${cards}</div>`;
-  bindPeriod();
+  hourBars($('#ch-h', app), tr.hours);
 }
 
 function logDetail(l) {
@@ -893,14 +870,23 @@ async function viewSettings() {
 
 // ---------- history ----------
 const mmss = (ms) => `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000) % 60).padStart(2, '0')}`;
-const via = (p) => (p.origin === 'pc' ? 'pc' : p.source === 'listenbrainz' ? 'lb' : p.source === 'sample' ? 'sample' : 'export');
+const via = (p) =>
+  p.platform === 'elsewhere'
+    ? 'away'
+    : p.origin === 'pc'
+      ? 'pc'
+      : p.source === 'listenbrainz'
+        ? 'lb'
+        : p.source === 'sample'
+          ? 'sample'
+          : 'export';
 function playRow(p) {
   const v = via(p);
   return `<li><a class="row" href="${trackHref(p.track, p.artist)}">
     <span class="time">${esc(fmtTime(p.ts))}</span>${cover(p.image, p.track)}
     <span class="t"><b>${esc(p.track)}</b><span>${esc(p.artist)}</span></span>
     <span class="v">${mmss(p.ms)}${p.skipped ? ` · <span class="skip">${t('rec.skipped')}</span>` : ''}</span>
-    <span class="via via-${v}" ${v === 'lb' ? `title="${esc(t('rec.viaHint.lb'))}"` : ''}>${t(`rec.via.${v}`)}</span></a></li>`;
+    <span class="via via-${v}" ${v === 'lb' || v === 'away' ? `title="${esc(t(`rec.viaHint.${v}`))}"` : ''}>${t(`rec.via.${v}`)}</span></a></li>`;
 }
 function dayTitle(ts) {
   const d = new Date(ts),
@@ -942,7 +928,7 @@ async function viewHistory() {
     const list = await api(`/api/history?from=${r.from}&to=${r.to}&days=${count}${before ? `&before=${before}` : ''}`);
     return Promise.all(list.map(fill));
   };
-  const [{ totals }, days] = await Promise.all([api(`/api/overview?from=${r.from}&to=${r.to}`), load(historyState.days)]);
+  const [{ totals }, days] = await Promise.all([stats(r, 'totals'), load(historyState.days)]);
   let done = days.length < historyState.days;
   app.innerHTML = `<div class="${pageClass}">
     ${titlebar(t('his.title'), t('his.sub', { plays: t('plays', { n: totals.plays }), period: esc(inline(rangeLabel())) }), periodControls())}
@@ -1033,6 +1019,7 @@ async function render() {
     else if (view === 'track') await viewTrack(decodeURIComponent(args[0]), decodeURIComponent(args.slice(1).join('/')));
     else if (!state.bounds.n && view !== 'settings') location.hash = '#/settings';
     else await (ROUTES[view] || viewOverview)();
+    fitFigures();
     if (inPlace) slideMarks(before);
   } catch (e) {
     failed(e);
@@ -1041,16 +1028,25 @@ async function render() {
 // Redraws the open section in place, keeping the scroll position. Skipped while the user
 // is typing or has the period picker open, so nothing is interrupted.
 let refreshing = false;
+let drawn = '';
 async function quietRefresh() {
   const picker = $('#picker', app);
   const busy = document.activeElement?.matches('input, textarea, select') || (picker && !picker.hidden);
-  if (busy || refreshing || document.hidden) return;
+  // The Wrapped story is never interrupted.
+  if (busy || refreshing || document.hidden || $('.wr', app)) return;
   refreshing = true;
-  const top = app.scrollTop;
   try {
+    // Nothing was written since the last time: the statistics are the same, so there is nothing to redraw.
+    // Settings also shows the live state, which is not stored.
+    const now = `${(await api('/api/status')).rev} ${new Date().toDateString()}`;
+    if (now === drawn && $('.page', app) && !location.hash.startsWith('#/settings')) return;
+    const top = app.scrollTop;
     await render();
-  } finally {
     app.scrollTop = top;
+    drawn = now;
+  } catch {
+    // the sidebar already tells when the data cannot be read
+  } finally {
     refreshing = false;
   }
 }
@@ -1163,11 +1159,11 @@ document.addEventListener('mousemove', (e) => {
   }
 });
 
-function toast(msg) {
+function toast(msg, where = document.body) {
   const el = document.createElement('div');
   el.className = 'toast';
   el.textContent = msg;
-  document.body.appendChild(el);
+  where.appendChild(el);
   setTimeout(() => el.remove(), 3200);
 }
 

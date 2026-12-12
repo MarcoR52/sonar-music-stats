@@ -29,7 +29,8 @@ completo que puedes abrir cuando quieras.
 - **Descubrimiento:** artistas nuevos cada mes, hitos, "obsesiones" (días seguidos con una canción) y favoritas olvidadas.
 - **Historial:** cada escucha, día a día, con su hora, cuánto la escuchaste y de dónde llegó (este PC u otro dispositivo).
 - **Fichas de artista y canción:** evolución mes a mes, a qué hora suenan, primera y última escucha, y su puesto en tu historial.
-- **Wrapped cuando quieras:** tarjetas tipo historia de cualquier periodo, no solo en diciembre.
+- **Wrapped cuando quieras:** tus últimos 365 días (o todo tu historial) como una historia animada, con adivinanzas, tu
+  edad musical y una imagen vertical de cualquier pantalla para compartir.
 - **Registro en directo:**
   - **En este PC, al instante.** Sonar lee lo que suena en Spotify desde el control multimedia de Windows y guarda cada canción al terminar.
   - **En el móvil y la tablet**, a través de [ListenBrainz](https://listenbrainz.org), aunque el PC esté apagado.
@@ -37,7 +38,7 @@ completo que puedes abrir cuando quieras.
 - **Privado por diseño:** todo se guarda en una base de datos SQLite local. Sin cuenta, sin servidor y sin puertos de red abiertos.
 - **En inglés y en español.**
 
-<img src="docs/screenshots/wrapped.es.png" alt="Tarjetas tipo Wrapped de cualquier periodo" width="100%">
+<img src="docs/screenshots/wrapped.es.png" alt="Wrapped: tu año como una historia animada" width="100%">
 
 <sub>Las capturas usan datos de ejemplo inventados.</sub>
 
@@ -107,8 +108,9 @@ Las versiones las crea GitHub Actions: al subir una etiqueta como `v1.0.1` se co
 Tu historial de escucha nunca sale de tu PC. Sonar solo se conecta a:
 
 - **ListenBrainz**, para leer tu historial público (solo si pones tu usuario).
-- **El servicio oEmbed de Spotify** y **la búsqueda de Deezer**, para las portadas.
-- **MusicBrainz** y **la búsqueda de iTunes**, para los géneros de tus artistas.
+- **El servicio oEmbed de Spotify** y **la búsqueda de Deezer**, para las portadas y los artistas de cada canción.
+- **MusicBrainz** y **la búsqueda de iTunes**, para los géneros de tus artistas. Deezer e iTunes dan también el año de tus
+  canciones, para la edad musical.
 - **GitHub**, para buscar actualizaciones.
 
 ## Licencia

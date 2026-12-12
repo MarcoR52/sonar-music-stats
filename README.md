@@ -28,7 +28,8 @@ Spotify Wrapped comes once a year and most stats sites only show a short list. S
 - **Discovery:** new artists per month, milestones, "obsessions" (days in a row on one song) and forgotten favourites.
 - **History:** every play, grouped by day, with its time, how long you listened and where it came from (this PC or another device).
 - **Artist and song pages:** monthly evolution, when you play them, first and last listen, and their all-time rank.
-- **Wrapped, whenever you want:** story-style cards for any period, not just December.
+- **Wrapped, whenever you want:** your last 365 days (or your whole history) as an animated story, with guessing games,
+  your musical age and a vertical image of any screen to share.
 - **Live capture:**
   - **On this PC, instantly.** Sonar reads what Spotify is playing from the Windows media controls and saves each song when it ends.
   - **On your phone and tablet**, through [ListenBrainz](https://listenbrainz.org), even while the PC is off.
@@ -39,7 +40,7 @@ Spotify Wrapped comes once a year and most stats sites only show a short list. S
 <table>
   <tr>
     <td><img src="docs/screenshots/habits.png" alt="Habits: yearly calendar, heatmap and streaks"></td>
-    <td><img src="docs/screenshots/wrapped.png" alt="Wrapped-style cards for any period"></td>
+    <td><img src="docs/screenshots/wrapped.png" alt="Wrapped: your year as an animated story"></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/top.png" alt="Top 50 artists"></td>
@@ -129,8 +130,9 @@ Releases are built by GitHub Actions: pushing a tag such as `v1.0.1` builds the 
 Your listening history never leaves your PC. Sonar only connects to:
 
 - **ListenBrainz**, to read your public listening history (only if you add your user).
-- **Spotify's oEmbed endpoint** and **Deezer's search**, to fetch artwork.
-- **MusicBrainz** and **iTunes' search**, to find the genres of your artists.
+- **Spotify's oEmbed endpoint** and **Deezer's search**, to fetch artwork and who sings in each song.
+- **MusicBrainz** and **iTunes' search**, to find the genres of your artists. Deezer and iTunes also give the release year
+  of your songs, for the musical age.
 - **GitHub**, to check for updates.
 
 ## License

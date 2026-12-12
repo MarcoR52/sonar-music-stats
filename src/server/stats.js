@@ -149,9 +149,11 @@ function habits(from, to) {
   return { ...b, ...lengths, platforms, sources };
 }
 
-// Streaks of consecutive days with at least one play, over the whole history.
-function streaks() {
-  const days = all(`SELECT DISTINCT date(${LOCAL()}) d FROM plays WHERE ms>=${MIN_PLAY} ORDER BY d`).map((r) => r.d);
+// Streaks of consecutive days with at least one play, over the whole history unless a period is given.
+function streaks(from = 0, to = Number.MAX_SAFE_INTEGER) {
+  const days = all(`SELECT DISTINCT date(${LOCAL()}) d FROM plays WHERE ms>=${MIN_PLAY} AND ts >= ? AND ts < ? ORDER BY d`, from, to).map(
+    (r) => r.d,
+  );
   let best = { len: 0 },
     cur = null;
   for (const d of days) {
@@ -244,25 +246,96 @@ function newArtists(from, to, limit = 12) {
   return { count: list.length, top: list.slice(0, limit) };
 }
 
-function overview(from, to, by = 'ms') {
-  const len = to - from;
-  return {
+const PARTS = {
+  totals,
+  previous: (from, to) => totals(from - (to - from), from),
+  topArtists,
+  topTracks,
+  topAlbums,
+  topGenres,
+  series,
+  heatmap,
+  habits,
+  newArtists: (from, to) => newArtists(from, to),
+  obsessions: (from, to) => obsessions(from, to),
+  sessions,
+  peaks,
+  streaks: () => streaks(),
+};
+// The statistics of a period: all of them, or just the `only` ones a section needs.
+function overview(from, to, by = 'ms', only = Object.keys(PARTS)) {
+  const out = { from, to };
+  for (const k of only) if (Object.hasOwn(PARTS, k)) out[k] = PARTS[k](from, to, by);
+  return out;
+}
+
+// Musical age, as a game: the five release years heard most are taken as "the music of when you were 18".
+// Only when the year of at least half of the plays is known.
+function musicalAge(from, to) {
+  const rows = all(
+    `SELECT t.year y, count(*) n FROM plays p LEFT JOIN tracks t ON t.tkey = p.tkey
+    WHERE p.ts >= ? AND p.ts < ? AND p.ms >= ${MIN_PLAY} GROUP BY t.year`,
     from,
     to,
-    totals: totals(from, to),
-    previous: totals(from - len, from),
-    topArtists: topArtists(from, to, by),
-    topTracks: topTracks(from, to, by),
-    topAlbums: topAlbums(from, to, by),
-    topGenres: topGenres(from, to, by),
-    series: series(from, to),
-    heatmap: heatmap(from, to),
-    habits: habits(from, to),
-    newArtists: newArtists(from, to),
-    obsessions: obsessions(from, to),
-    sessions: sessions(from, to),
-    peaks: peaks(from, to),
-    streaks: streaks(),
+  );
+  const years = new Map(rows.filter((r) => r.y).map((r) => [r.y, r.n]));
+  const known = [...years.values()].reduce((a, b) => a + b, 0);
+  if (!known || known * 2 < rows.reduce((a, r) => a + r.n, 0)) return null;
+  let best = null;
+  for (let end = Math.min(...years.keys()); end <= Math.max(...years.keys()); end++) {
+    let n = 0;
+    for (let y = end - 4; y <= end; y++) n += years.get(y) || 0;
+    if (!best || n >= best.n) best = { n, from: end - 4, to: end }; // a tie goes to the most recent
+  }
+  return { age: 18 + new Date().getFullYear() - (best.to - 2), from: best.from, to: best.to, share: best.n / known, years: [...years] };
+}
+
+// Songs of a period that meet a condition, most heard first.
+function songsWhere(from, to, where, value, limit) {
+  return all(
+    `SELECT max(p.track) name, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, max(t.image) image FROM plays p LEFT JOIN tracks t ON t.tkey = p.tkey
+    WHERE p.ts >= ? AND p.ts < ? AND ${where} GROUP BY p.tkey ORDER BY plays DESC, ms DESC LIMIT ?`,
+    from,
+    to,
+    value,
+    limit,
+  );
+}
+
+// Everything the Wrapped story tells about a period.
+function wrapped(from, to) {
+  const o = overview(from, to, 'ms', ['totals', 'newArtists', 'peaks']);
+  const genres = topGenres(from, to, 'ms', Infinity);
+  const artists = topArtists(from, to, 'ms', 40);
+  const tracks = topTracks(from, to, 'plays', 60)
+    .sort((a, b) => b.plays - a.plays || b.ms - a.ms)
+    .slice(0, 30);
+  const hours = Array(24).fill(0);
+  for (const day of heatmap(from, to)) day.forEach((ms, h) => (hours[h] += ms));
+  const song = tracks[0]
+    ? one(
+        `SELECT min(ts) first, count(DISTINCT date(${LOCAL()})) days FROM plays WHERE ts >= ? AND ts < ? AND tkey = ?`,
+        from,
+        to,
+        tkeyOf(tracks[0].name, tracks[0].artists[0]),
+      )
+    : null;
+  return {
+    ...o,
+    newArtists: o.newArtists.count,
+    genres: { count: genres.length, top: genres.slice(0, 12) },
+    artists,
+    tracks,
+    albums: topAlbums(from, to, 'ms', 24),
+    song,
+    // the songs heard most of the number one artist, and on the day with the most music
+    artistTracks: artists[0]
+      ? songsWhere(from, to, 'p.id IN (SELECT play_id FROM credits WHERE akey = ?)', akeyOf(artists[0].name), 4)
+      : [],
+    dayTracks: o.peaks.day ? songsWhere(from, to, `date(${LOCAL('p.ts')}) = ?`, o.peaks.day.d, 4) : [],
+    hours,
+    streak: streaks(from, to).best,
+    age: musicalAge(from, to),
   };
 }
 
@@ -428,4 +501,4 @@ function history(from, to, { days = 7, perDay = 10, before = null } = {}) {
   ).map((d) => ({ ...d, rows: recent(d.first, d.last + 1, perDay) }));
 }
 
-module.exports = { overview, bounds, calendar, artist, track, discovery, search, recent, history };
+module.exports = { overview, bounds, calendar, artist, track, discovery, search, recent, history, wrapped, musicalAge };

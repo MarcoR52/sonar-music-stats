@@ -46,8 +46,9 @@ function importExport(entries, fileName = 'export') {
   if (!Array.isArray(entries)) throw new Error('This file is not a Spotify streaming history export.');
   const rows = entries.map(normalize).filter(Boolean);
   if (!rows.length) return { added: 0, skipped: entries.length };
-  const min = Math.min(...rows.map((r) => r.ts)),
-    max = Math.max(...rows.map((r) => r.ts));
+  // Not Math.min(...rows): a big file has more rows than arguments a function can take.
+  const min = rows.reduce((m, r) => Math.min(m, r.ts), Infinity),
+    max = rows.reduce((m, r) => Math.max(m, r.ts), -Infinity);
   const added = tx(() => {
     // The export wins: it replaces what ListenBrainz recorded for the same dates.
     db.prepare(`DELETE FROM plays WHERE source='listenbrainz' AND ts BETWEEN ? AND ?`).run(min, max);

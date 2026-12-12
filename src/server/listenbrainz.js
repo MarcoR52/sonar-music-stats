@@ -1,7 +1,7 @@
 // Live capture from ListenBrainz (free public API, no key).
 // ListenBrainz records what plays on Spotify on any device, even while this PC is off.
 const { db, DATA_DIR, kvGet, kvSet, insertPlay, completePlay, cleanText, tkeyOf, tx, log } = require('./db');
-const { buildTimeline, samePlay, clipTo } = require('./timeline');
+const { indexBySong, buildTimeline, samePlay, clipTo } = require('./timeline');
 const path = require('node:path');
 const settings = require('./settings');
 
@@ -73,12 +73,15 @@ function storeListens(batch, fromMs = 0) {
       .prepare('SELECT id, ts, ms, tkey, uri, skipped FROM plays WHERE source = ? AND ts >= ? ORDER BY ts')
       .all('pc', fromMs - 3600000);
     const exported = db.prepare("SELECT min(ts) a, max(ts) b FROM plays WHERE source = 'export'").get();
+    const longest = () => pcRows.reduce((m, r) => Math.max(m, r.ms), 60000);
+    const reach = longest();
+    const pcOf = indexBySong(pcRows);
     const matched = new Set();
     const rest = [];
     for (const p of plays) {
       if (p.start < fromMs) continue;
       if (exported.a != null && p.start >= exported.a && p.start <= exported.b) continue; // the export wins
-      const pc = pcRows.find((r) => !matched.has(r.id) && samePlay(p, r));
+      const pc = pcOf(p.tkey, p.start - reach, p.start + Math.max(p.ms, 60000)).find((r) => !matched.has(r.id) && samePlay(p, r));
       if (!pc) {
         rest.push(p);
         continue;
@@ -91,8 +94,9 @@ function storeListens(batch, fromMs = 0) {
         db.prepare('UPDATE plays SET ms = ? WHERE id = ?').run(Math.round(p.ms), pc.id);
       }
     }
+    const clipReach = longest(); // some have just been extended
     for (const p of rest) {
-      const { start, ms } = clipTo(p, pcRows);
+      const { start, ms } = clipTo(p, pcRows, clipReach);
       if (ms >= 5000) insertPlay({ ...p, ts: start, ms, exact: true });
     }
     return Math.max(0, count() - before);

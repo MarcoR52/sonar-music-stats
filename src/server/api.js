@@ -5,6 +5,7 @@ const { importExport } = require('./importer');
 const listenbrainz = require('./listenbrainz');
 const images = require('./images');
 const { enrichGenres } = require('./genres');
+const { enrichYears } = require('./years');
 const pcwatch = require('./pcwatch');
 const settings = require('./settings');
 
@@ -16,9 +17,12 @@ const routes = {
     ...listenbrainz.status(),
     ...pcwatch.status(),
     bounds: stats.bounds(),
+    rev: db.prepare('SELECT total_changes() n').get().n, // grows with every write: same number, same statistics
     log: db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT 15').all(),
   }),
-  'GET /api/overview': (q) => stats.overview(num(q.get('from'), 0), num(q.get('to'), Date.now() + 1), q.get('by') || 'ms'),
+  'GET /api/overview': (q) =>
+    stats.overview(num(q.get('from'), 0), num(q.get('to'), Date.now() + 1), q.get('by') || 'ms', q.get('only')?.split(',')),
+  'GET /api/wrapped': (q) => stats.wrapped(num(q.get('from'), 0), num(q.get('to'), Date.now() + 1)),
   'GET /api/calendar': (q) => stats.calendar(num(q.get('year'), new Date().getFullYear())),
   'GET /api/artist': (q) => stats.artist(q.get('name') || ''),
   'GET /api/track': (q) => stats.track(q.get('name') || '', q.get('artist') || ''),
@@ -88,14 +92,27 @@ function startBackground() {
       .then(() => listenbrainz.sync())
       .then(() => images.enrich())
       .then(() => enrichGenres())
+      .then(() => enrichYears())
       .catch((e) => console.error(e));
   tick();
   timer = setInterval(tick, SYNC_EVERY);
 }
+
+// Only artwork that Sonar itself found can be requested through it (see /art in main.js).
+const knownArt = (url) =>
+  /^https:\/\//.test(url) &&
+  !!db.prepare('SELECT 1 FROM tracks WHERE image = ?1 UNION ALL SELECT 1 FROM artists WHERE image = ?1 LIMIT 1').get(url);
+
+// The same picture in high resolution, for the big covers of Wrapped (the stored ones are 250-320 pixels wide).
+const bigArt = (url) =>
+  url
+    .replace(/ab67616d0000(1e02|4851)/, 'ab67616d0000b273')
+    .replace(/ab6761610000(5174|f178)/, 'ab6761610000e5eb')
+    .replace(/\/\d+x\d+-/, '/1000x1000-');
 
 // Consistent snapshot of the database for backups.
 function backupTo(file) {
   db.exec(`VACUUM INTO '${String(file).replace(/'/g, "''")}'`);
 }
 
-module.exports = { handle, startBackground, backupTo, DATA_DIR };
+module.exports = { knownArt, bigArt, handle, startBackground, backupTo, DATA_DIR };

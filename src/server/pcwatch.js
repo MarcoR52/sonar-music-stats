@@ -1,5 +1,6 @@
 // Instant capture of what Spotify plays on this PC, read from the Windows media controls (media-watch.ps1).
-// Each song is saved when it ends, with the real time listened.
+// Each song is saved when it ends, with the real time listened. Spotify also shows here what plays on the other devices
+// of the account: those songs are saved as "elsewhere".
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const readline = require('node:readline');
@@ -31,7 +32,7 @@ function finish(reason) {
     track: c.title,
     artist: c.artist,
     album: c.album || null,
-    platform: 'computer',
+    platform: c.away > c.played / 2 ? 'elsewhere' : 'computer',
     skipped: c.dur ? c.lastPos < c.dur - 15000 : null,
     reason_end: reason,
     source: 'pc',
@@ -69,14 +70,18 @@ function onState(s) {
       start: s.t - (p.pos || 0),
       // Sonar was opened mid-song: what had already played counts too.
       played: opened ? 0 : Math.min(p.pos || 0, p.dur || p.pos || 0),
+      away: 0, // of the time played, how much sounded on another device
       last: s.t,
       lastPos: p.pos,
     };
+    if (p.here === false) cur.away = cur.played;
     opened = true;
     return;
   }
   if (playing) {
-    cur.played += Math.min(5000, Math.max(0, s.t - cur.last));
+    const step = Math.min(5000, Math.max(0, s.t - cur.last));
+    cur.played += step;
+    if (p.here === false) cur.away += step;
     cur.pausedAt = null;
   } else {
     cur.pausedAt = cur.pausedAt || s.t;
@@ -122,4 +127,4 @@ const setOnSaved = (fn) => {
 
 const status = () => ({ pcActive: active && Date.now() - lastLine < 15000, nowPlaying, pcSaved: saved });
 
-module.exports = { start, status, setOnSaved };
+module.exports = { start, status, setOnSaved, onState };
