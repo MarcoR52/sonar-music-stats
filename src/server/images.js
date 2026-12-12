@@ -3,7 +3,10 @@
 //  - Songs without one → Deezer's public search.
 //  - Artists → Spotify oEmbed when their id is known, otherwise Deezer's public search (exact name match only).
 // Works in small batches, most-played first. Anything not found is retried after 30 days.
-const { db } = require('./db');
+const { db, learnCredits } = require('./db');
+
+if (!db.prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name='credits_fetched'").get())
+  db.exec('ALTER TABLE tracks ADD COLUMN credits_fetched INTEGER');
 
 const RETRY = 30 * 86400000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -72,7 +75,7 @@ async function artistImage(name, spotifyId) {
 const estRows = db.prepare('SELECT count(*) n FROM plays WHERE tkey = ? AND est = 1');
 async function fixDuration({ tkey, track, artist }) {
   if (!estRows.get(tkey).n) return;
-  const known = db.prepare('SELECT ms FROM plays WHERE tkey = ? AND est = 0 AND ms > 30000 ORDER BY ms DESC LIMIT 1').get(tkey)?.ms;
+  const known = db.prepare('SELECT duration FROM tracks WHERE tkey = ?').get(tkey)?.duration;
   let dur = known;
   if (!dur) {
     const clean = String(track)
@@ -85,9 +88,21 @@ async function fixDuration({ tkey, track, artist }) {
     dur = (Number(j?.data?.[0]?.duration) || 0) * 1000;
   }
   if (dur) {
-    db.prepare('UPDATE plays SET ms = ?, est = 0 WHERE tkey = ? AND est = 1').run(dur, tkey);
-    require('./db').trimOverlaps();
+    // The next sync rebuilds the timeline with this length; until then, the plays just stop being an estimate.
+    db.prepare('UPDATE tracks SET duration = ? WHERE tkey = ?').run(dur, tkey);
+    db.prepare('UPDATE plays SET ms = min(ms, ?), est = 0 WHERE tkey = ? AND est = 1').run(dur, tkey);
   }
+}
+
+// Songs only known by their main artist: ask Deezer who else is on them. Only an exact title and artist match counts.
+async function findCredits({ tkey, track, artist }) {
+  const q = `artist:"${artist}" track:"${String(track).replace(/\s*[([].*$/, '')}"`;
+  const found = await getJSON(`https://api.deezer.com/search/track?limit=5&q=${encodeURIComponent(q)}`);
+  const hit = found?.data?.find((s) => norm(s.title) === norm(track) && norm(s.artist.name) === norm(artist));
+  const people = hit ? (await getJSON(`https://api.deezer.com/track/${hit.id}`))?.contributors : null;
+  const others = (people || []).map((c) => c.name).filter((n) => norm(n) !== norm(artist));
+  if (others.length) learnCredits(tkey, [artist, ...new Set(others)]);
+  db.prepare('UPDATE tracks SET credits_fetched = ? WHERE tkey = ?').run(Date.now(), tkey);
 }
 
 let running = false;
@@ -113,6 +128,18 @@ async function enrich({ tracks = 150, artists = 60 } = {}) {
       upTrack.run(row.tkey, row.uri, img, Date.now());
       await fixDuration(row).catch(() => {});
       if (img) t++;
+      await sleep(150);
+    }
+    // ListenBrainz already gives the full list for what it reads from Spotify: only the rest is looked up.
+    const pendingCredits = db
+      .prepare(
+        `SELECT p.tkey, max(p.track) track, max(p.artist) artist FROM plays p JOIN tracks x ON x.tkey = p.tkey
+      WHERE p.source <> 'sample' AND x.credits_fetched IS NULL AND p.tkey NOT IN (SELECT tkey FROM song_credits)
+      GROUP BY p.tkey HAVING sum(coalesce(p.origin, '') = 'lb-spotify') = 0 ORDER BY sum(p.ms) DESC LIMIT ?`,
+      )
+      .all(tracks);
+    for (const row of pendingCredits) {
+      await findCredits(row).catch(() => {});
       await sleep(150);
     }
     const pendingArtists = db

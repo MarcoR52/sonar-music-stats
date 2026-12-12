@@ -269,7 +269,22 @@ main {
   gap: 8px;
   flex-wrap: wrap;
 }
+/* In a narrow window the subtitle wraps, never the selector: it keeps its place in every mode. */
+.titlebar:has(.period) {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.controls.period {
+  flex: none;
+  flex-wrap: nowrap;
+  margin: 9px 0 0 auto;
+}
+.controls.period .seg {
+  margin-left: 8px;
+}
 .seg {
+  position: relative;
+  isolation: isolate;
   display: inline-flex;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -284,16 +299,23 @@ main {
   border-radius: 4px;
   color: var(--muted);
   cursor: pointer;
-  transition:
-    background 0.15s,
-    color 0.15s;
+  position: relative;
 }
 .seg button:hover {
   color: var(--text);
 }
 .seg button.on {
-  background: var(--active);
   color: var(--text);
+}
+/* the marker is its own layer, behind the texts, so it can slide from one option to another */
+.seg button.on::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 auto 0 0;
+  width: 100%;
+  border-radius: 4px;
+  background: var(--active);
 }
 .btn {
   height: 32px;
@@ -337,7 +359,8 @@ main {
   position: relative;
 }
 .period-label {
-  min-width: 190px;
+  width: 232px; /* fits the longest week, so the arrows stay put */
+  white-space: nowrap;
   height: 32px;
   padding: 0 10px;
   display: inline-flex;
@@ -594,7 +617,7 @@ input[type='date'] {
   margin: 0 -8px;
   border-radius: var(--radius-s);
 }
-.rank li a.row {
+.rank li .row {
   display: contents;
 }
 .rank li:hover {
@@ -649,7 +672,7 @@ input[type='date'] {
   border-radius: 2px;
 }
 .rank.big li {
-  grid-template-columns: 34px 56px 1fr 140px;
+  grid-template-columns: 34px 56px minmax(0, 1fr) 140px;
   padding: 8px;
 }
 .cover {
@@ -1275,14 +1298,9 @@ code {
 .grid .day + .day {
   margin-top: 0;
 }
-.more-wrap {
+.day-more {
   display: flex;
   justify-content: center;
-  margin-top: var(--gap);
-}
-
-/* periodic refresh: no entrance animation */
-.quiet .enter > *,
-.quiet .picker {
-  animation: none !important;
+  gap: 8px;
+  margin-top: 12px;
 }

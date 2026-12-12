@@ -1,6 +1,8 @@
 // Live capture from ListenBrainz (free public API, no key).
 // ListenBrainz records what plays on Spotify on any device, even while this PC is off.
-const { db, kvGet, kvSet, insertPlay, tx, log, trimOverlaps } = require('./db');
+const { db, DATA_DIR, kvGet, kvSet, insertPlay, completePlay, cleanText, tkeyOf, tx, log } = require('./db');
+const { buildTimeline, samePlay, clipTo } = require('./timeline');
+const path = require('node:path');
 const settings = require('./settings');
 
 const API = 'https://api.listenbrainz.org/1';
@@ -20,36 +22,94 @@ async function get(path) {
   throw new Error('ListenBrainz: too many requests');
 }
 
-function toPlay(l) {
+// One ListenBrainz listen in the shape the timeline works with.
+function toListen(l) {
   const m = l.track_metadata || {},
     a = m.additional_info || {};
-  const dur = Number(a.duration_ms) || (Number(a.duration) ? Number(a.duration) * 1000 : 0);
   const id = String(a.spotify_id || '').match(/track\/([A-Za-z0-9]+)/)?.[1];
+  const lastfm = /lastfm/i.test(a.submission_client || '');
+  const spotify = !lastfm && a.music_service === 'spotify.com' && a.submission_client === 'listenbrainz';
+  // Artist list: Spotify's when present; otherwise (plays imported from Last.fm) MusicBrainz's.
+  const artists = (a.artist_names?.length ? a.artist_names : (m.mbid_mapping?.artists || []).map((x) => x.artist_credit_name))
+    .filter(Boolean)
+    .map(cleanText);
+  const track = cleanText(m.track_name || '');
+  const artist = cleanText(m.artist_name || '');
   return {
-    // Plays ListenBrainz reads from Spotify carry the time the song ENDED; those imported from Last.fm, the time it
-    // STARTED. Everything is stored as a start time (like the export) so the same play lines up across sources.
-    ts: l.listened_at * 1000 - (a.music_service === 'spotify.com' && a.submission_client === 'listenbrainz' && dur ? dur : 0),
-    ms: dur || 200000,
-    est: !dur,
-    track: m.track_name,
-    artist: m.artist_name,
-    album: m.release_name || null,
-    // Artist list: Spotify's when present; otherwise (plays imported from Last.fm) MusicBrainz's.
-    artists: a.artist_names?.length ? a.artist_names : (m.mbid_mapping?.artists || []).map((x) => x.artist_credit_name).filter(Boolean),
+    kind: spotify ? 'spotify' : 'lastfm',
+    ts: l.listened_at * 1000,
+    dur: Number(a.duration_ms) || (Number(a.duration) ? Number(a.duration) * 1000 : 0),
+    tkey: tkeyOf(track, artists[0] || artist),
+    track,
+    artist,
+    album: m.release_name ? cleanText(m.release_name) : null,
+    artists,
     artistIds: (a.spotify_artist_ids || []).map((u) => String(u).match(/artist\/([A-Za-z0-9]+)/)?.[1] || null),
     uri: id ? `spotify:track:${id}` : null,
     source: 'listenbrainz',
-    origin: /lastfm/i.test(a.submission_client || '') ? 'lb-lastfm' : a.music_service === 'spotify.com' ? 'lb-spotify' : 'lb-other',
+    origin: lastfm ? 'lb-lastfm' : spotify ? 'lb-spotify' : 'lb-other',
   };
+}
+
+// Rebuilds the stored ListenBrainz plays from `fromMs` on. Always starting from the raw listens means that late
+// arrivals (the other half of a play, a song length) correct what was stored before instead of piling up.
+function storeListens(batch, fromMs = 0) {
+  const listens = batch.map(toListen).filter((l) => l.track && l.artist);
+  const count = () => db.prepare('SELECT count(*) n FROM plays').get().n;
+  const saveLength = db.prepare(`INSERT INTO tracks(tkey, duration, fetched) VALUES (?,?,0)
+    ON CONFLICT(tkey) DO UPDATE SET duration = excluded.duration`);
+  const length = db.prepare('SELECT duration FROM tracks WHERE tkey = ?');
+  return tx(() => {
+    const before = count();
+    for (const l of listens) if (l.kind === 'spotify' && l.dur) saveLength.run(l.tkey, l.dur);
+    const { plays, backfillUntil } = buildTimeline(listens, {
+      durationOf: (k) => length.get(k)?.duration || 0,
+      backfillUntil: Number(kvGet('lb_backfill_until', 0)),
+    });
+    if (backfillUntil) kvSet('lb_backfill_until', backfillUntil);
+    db.prepare("DELETE FROM plays WHERE source = 'listenbrainz' AND ts >= ?").run(fromMs);
+
+    const pcRows = db
+      .prepare('SELECT id, ts, ms, tkey, uri, skipped FROM plays WHERE source = ? AND ts >= ? ORDER BY ts')
+      .all('pc', fromMs - 3600000);
+    const exported = db.prepare("SELECT min(ts) a, max(ts) b FROM plays WHERE source = 'export'").get();
+    const matched = new Set();
+    const rest = [];
+    for (const p of plays) {
+      if (p.start < fromMs) continue;
+      if (exported.a != null && p.start >= exported.a && p.start <= exported.b) continue; // the export wins
+      const pc = pcRows.find((r) => !matched.has(r.id) && samePlay(p, r));
+      if (!pc) {
+        rest.push(p);
+        continue;
+      }
+      matched.add(pc.id);
+      if (!pc.uri && p.uri) completePlay(pc.id, p);
+      // Sonar was opened mid-song: it only timed the last part, although the song was heard to the end.
+      if (p.origin === 'lb-spotify' && !pc.skipped && p.ms > pc.ms + 10000) {
+        pc.ms = p.ms;
+        db.prepare('UPDATE plays SET ms = ? WHERE id = ?').run(Math.round(p.ms), pc.id);
+      }
+    }
+    for (const p of rest) {
+      const { start, ms } = clipTo(p, pcRows);
+      if (ms >= 5000) insertPlay({ ...p, ts: start, ms, exact: true });
+    }
+    return Math.max(0, count() - before);
+  });
 }
 
 // Walks the history backwards from now. ListenBrainz adds plays late (sometimes hours) with their real play time,
 // so every pass re-reads the last 48 h; anything already stored is not duplicated.
 const LOOKBACK = 48 * 3600;
+const MARGIN = 2 * 3600000; // the oldest listens of a pass only give context to the next ones
+const TIMELINE = '2';
 async function syncListenBrainz() {
   const u = user();
   if (!u) return { skipped: 'not configured' };
-  const last = Number(kvGet('lb_since', 0));
+  // Plays stored by older versions were computed differently: read everything once more and rebuild them.
+  const rebuild = kvGet('lb_timeline') !== TIMELINE;
+  const last = rebuild ? 0 : Number(kvGet('lb_since', 0));
   const since = last ? last - LOOKBACK : 0;
   let maxTs = null,
     newest = last;
@@ -71,12 +131,10 @@ async function syncListenBrainz() {
     maxTs = oldest;
   }
   batch.reverse(); // oldest first
-  const added = tx(() => {
-    let n = 0;
-    for (const l of batch) if (insertPlay(toPlay(l))) n++;
-    if (batch.length) trimOverlaps(batch[0].listened_at * 1000 - 3600000);
-    return n;
-  });
+  if (rebuild && batch.length && db.prepare("SELECT 1 FROM plays WHERE source = 'listenbrainz' LIMIT 1").get())
+    db.prepare('VACUUM INTO ?').run(path.join(DATA_DIR, `sonar-before-rebuild-${Date.now()}.db`));
+  const added = batch.length ? storeListens(batch, since ? since * 1000 + MARGIN : 0) : 0;
+  if (batch.length) kvSet('lb_timeline', TIMELINE);
   kvSet('lb_since', newest);
   kvSet('lb_last_sync', Date.now());
   kvSet('lb_last_added', added);
@@ -160,4 +218,4 @@ const status = () => ({
   lastListen: db.prepare(`SELECT ts, track, artist FROM plays WHERE source = 'listenbrainz' ORDER BY ts DESC LIMIT 1`).get() || null,
 });
 
-module.exports = { sync, resync, status, nudgeLastfm };
+module.exports = { sync, resync, status, nudgeLastfm, storeListens };

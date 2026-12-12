@@ -23,10 +23,10 @@ Spotify Wrapped comes once a year and most stats sites only show a short list. S
 ## Features
 
 - **Any period:** week, month, year, all time or a custom range, with a calendar picker to jump anywhere.
-- **Top lists:** your top 50 artists, songs and albums, by time or by plays, with real cover art.
+- **Top lists:** your top 50 artists, songs, albums and genres, by time or by plays, with real cover art.
 - **Habits:** a GitHub-style yearly calendar, a weekday × hour heatmap, streaks, sessions, skip rate, shuffle and devices.
 - **Discovery:** new artists per month, milestones, "obsessions" (days in a row on one song) and forgotten favourites.
-- **History:** every play, day by day, with its time, how long you listened and where it came from (this PC or another device).
+- **History:** every play, grouped by day, with its time, how long you listened and where it came from (this PC or another device).
 - **Artist and song pages:** monthly evolution, when you play them, first and last listen, and their all-time rank.
 - **Wrapped, whenever you want:** story-style cards for any period, not just December.
 - **Live capture:**
@@ -97,7 +97,8 @@ ListenBrainz API ───────┘
   Plays of the same song from different sources within one song length are merged. Two plays in a row from the same
   source are a real repeat and both count. Collaborations count for every credited artist.
 - **Artwork:** covers come from Spotify's public oEmbed endpoint, using the track ids in your data. Artist photos and
-  missing covers come from Deezer's public search. No API keys are needed.
+  missing covers come from Deezer's public search.
+- **Genres:** from [MusicBrainz](https://musicbrainz.org), or iTunes' public search when it has none. No API keys are needed.
 
 ## Development
 
@@ -129,6 +130,7 @@ Your listening history never leaves your PC. Sonar only connects to:
 
 - **ListenBrainz**, to read your public listening history (only if you add your user).
 - **Spotify's oEmbed endpoint** and **Deezer's search**, to fetch artwork.
+- **MusicBrainz** and **iTunes' search**, to find the genres of your artists.
 - **GitHub**, to check for updates.
 
 ## License

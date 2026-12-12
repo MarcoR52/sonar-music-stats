@@ -20,7 +20,7 @@ const isoLocal = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(
 function totals(from, to) {
   return one(
     `SELECT coalesce(sum(ms),0) ms, coalesce(sum(ms>=${MIN_PLAY}),0) plays,
-    count(DISTINCT tkey) tracks, (SELECT count(DISTINCT akey) FROM aplays WHERE ts >= ?1 AND ts < ?2) artists, count(DISTINCT album||'|'||akey) albums,
+    count(DISTINCT CASE WHEN ms>=${MIN_PLAY} THEN tkey END) tracks, (SELECT count(DISTINCT akey) FROM aplays WHERE ts >= ?1 AND ts < ?2) artists, count(DISTINCT album||'|'||akey) albums,
     count(DISTINCT date(${LOCAL()})) days FROM plays WHERE ts >= ?1 AND ts < ?2`,
     from,
     to,
@@ -31,7 +31,7 @@ const orderBy = (by) => (by === 'plays' ? 'plays' : 'ms');
 
 function topArtists(from, to, by, limit = 50) {
   return all(
-    `SELECT max(p.artist) name, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT p.tkey) tracks, a.image, a.genres
+    `SELECT max(p.artist) name, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT CASE WHEN p.ms>=${MIN_PLAY} THEN p.tkey END) tracks, a.image, a.genres
     FROM aplays p LEFT JOIN artists a ON a.akey=p.akey WHERE p.ts >= ? AND p.ts < ?
     GROUP BY p.akey ORDER BY ${orderBy(by)} DESC LIMIT ?`,
     from,
@@ -40,47 +40,57 @@ function topArtists(from, to, by, limit = 50) {
   ).map((r) => ({ ...r, genres: parseGenres(r.genres) }));
 }
 
+// Adds the artists of each song or album: the main one first, then the ones heard most on it.
+function withArtists(rows, from, to, where) {
+  const people = db.prepare(`SELECT max(p.artist) name FROM aplays p WHERE p.ts >= ? AND p.ts < ? AND ${where}
+    GROUP BY p.akey ORDER BY min(p.pos), sum(p.ms) DESC`);
+  return rows.map(({ key, ...row }) => ({ ...row, artists: people.all(from, to, ...JSON.parse(key)).map((a) => a.name) }));
+}
+
 function topTracks(from, to, by, limit = 50) {
-  return all(
-    `SELECT max(p.track) name, max(p.artist) artist, max(p.album) album, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, max(t.image) image
+  const rows = all(
+    `SELECT json_array(p.tkey) key, max(p.track) name, max(p.artist) artist, max(p.album) album, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, max(t.image) image
     FROM plays p LEFT JOIN tracks t ON t.tkey=p.tkey WHERE p.ts >= ? AND p.ts < ?
     GROUP BY p.tkey ORDER BY ${orderBy(by)} DESC LIMIT ?`,
     from,
     to,
     limit,
   );
+  return withArtists(rows, from, to, 'p.tkey = ?');
 }
 
 function topAlbums(from, to, by, limit = 50) {
-  return all(
-    `SELECT max(p.album) name, max(p.artist) artist, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT p.tkey) tracks, max(t.image) image
+  const rows = all(
+    `SELECT json_array(lower(p.album), p.akey) key, max(p.album) name, max(p.artist) artist, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT CASE WHEN p.ms>=${MIN_PLAY} THEN p.tkey END) tracks, max(t.image) image
     FROM plays p LEFT JOIN tracks t ON t.tkey=p.tkey WHERE p.ts >= ? AND p.ts < ? AND p.album IS NOT NULL AND p.album<>''
     GROUP BY lower(p.album), p.akey ORDER BY ${orderBy(by)} DESC LIMIT ?`,
     from,
     to,
     limit,
   );
+  return withArtists(rows, from, to, 'lower(p.album) = ? AND p.id IN (SELECT id FROM plays WHERE akey = ?)');
 }
 
-function topGenres(from, to, limit = 15) {
+// A play counts for every genre of its main artist, so the genres of a period can add up to more than its total.
+function topGenres(from, to, by, limit = 50) {
   const rows = all(
-    `SELECT a.genres, sum(p.ms) ms FROM aplays p JOIN artists a ON a.akey=p.akey
-    WHERE p.ts >= ? AND p.ts < ? GROUP BY p.akey`,
+    `SELECT a.name, a.genres, p.akey, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT CASE WHEN p.ms>=${MIN_PLAY} THEN p.tkey END) tracks
+    FROM plays p JOIN artists a ON a.akey=p.akey WHERE p.ts >= ? AND p.ts < ? GROUP BY p.akey ORDER BY ms DESC`,
     from,
     to,
   );
   const m = new Map();
-  let total = 0;
-  for (const r of rows) {
-    const g = parseGenres(r.genres);
-    if (!g.length) continue;
-    total += r.ms;
-    for (const name of g) m.set(name, (m.get(name) || 0) + r.ms / g.length);
-  }
-  return [...m]
-    .map(([name, ms]) => ({ name, ms, share: total ? ms / total : 0 }))
-    .sort((a, b) => b.ms - a.ms)
-    .slice(0, limit);
+  for (const r of rows)
+    for (const name of parseGenres(r.genres)) {
+      const g = m.get(name) || { name, ms: 0, plays: 0, tracks: 0, artists: [] };
+      g.ms += r.ms;
+      g.plays += r.plays;
+      g.tracks += r.tracks;
+      if (g.artists.length < 3) g.artists.push(r.name); // rows come most-played first
+      m.set(name, g);
+    }
+  const key = orderBy(by);
+  return [...m.values()].sort((a, b) => b[key] - a[key]).slice(0, limit);
 }
 
 // Time series with gaps filled with zeros. Day, week or month depending on the length of the period.
@@ -159,7 +169,7 @@ function streaks() {
 // Longest run of consecutive days playing the same song.
 function obsessions(from, to, limit = 8) {
   const rows = all(
-    `SELECT tkey, max(track) track, max(artist) artist, date(${LOCAL()}) d FROM plays
+    `SELECT tkey, max(track) track, max(artist) artist, date(${LOCAL()}) d, count(*) n FROM plays
     WHERE ts >= ? AND ts < ? AND ms>=${MIN_PLAY} GROUP BY tkey, d ORDER BY tkey, d`,
     from,
     to,
@@ -170,13 +180,15 @@ function obsessions(from, to, limit = 8) {
     if (run && run.tkey === r.tkey && dayN(r.d) - dayN(run.end) === 1) {
       run.end = r.d;
       run.len++;
-    } else run = { tkey: r.tkey, track: r.track, artist: r.artist, start: r.d, end: r.d, len: 1 };
+      run.plays += r.n;
+    } else run = { tkey: r.tkey, track: r.track, artist: r.artist, start: r.d, end: r.d, len: 1, plays: r.n };
     if (run.len > (best.get(r.tkey)?.len || 0)) best.set(r.tkey, { ...run });
   }
   return [...best.values()]
     .filter((x) => x.len >= 3)
-    .sort((a, b) => b.len - a.len)
-    .slice(0, limit);
+    .sort((a, b) => b.len - a.len || b.plays - a.plays)
+    .slice(0, limit)
+    .map((x) => ({ ...x, image: one('SELECT image FROM tracks WHERE tkey = ?', x.tkey)?.image || null }));
 }
 
 function sessions(from, to) {
@@ -242,7 +254,7 @@ function overview(from, to, by = 'ms') {
     topArtists: topArtists(from, to, by),
     topTracks: topTracks(from, to, by),
     topAlbums: topAlbums(from, to, by),
-    topGenres: topGenres(from, to),
+    topGenres: topGenres(from, to, by),
     series: series(from, to),
     heatmap: heatmap(from, to),
     habits: habits(from, to),
@@ -302,10 +314,14 @@ function hourly(where, key, table = 'plays') {
 }
 
 function artist(name) {
-  const k = akeyOf(name);
+  // Links from a collaboration carry its full credit ("Korashe, Kfé"): open its main artist.
+  const exact = akeyOf(name);
+  const k = one('SELECT 1 FROM credits WHERE akey = ? LIMIT 1', exact)
+    ? exact
+    : one('SELECT akey FROM plays WHERE lower(artist) = lower(?) LIMIT 1', name)?.akey || exact;
   const base = one(
     `SELECT max(artist) name, sum(ms) ms, sum(ms>=${MIN_PLAY}) plays, min(ts) first, max(ts) last,
-      count(DISTINCT tkey) tracks, count(DISTINCT date(${LOCAL()})) days FROM aplays WHERE akey=?`,
+      count(DISTINCT CASE WHEN ms>=${MIN_PLAY} THEN tkey END) tracks, count(DISTINCT date(${LOCAL()})) days FROM aplays WHERE akey=?`,
     k,
   );
   if (!base?.name) return null;
@@ -400,4 +416,16 @@ function recent(from, to, limit = 200, before = null) {
   );
 }
 
-module.exports = { overview, bounds, calendar, artist, track, discovery, search, recent };
+// The history by days, newest first: the totals of each day and its latest songs. `before` is a day (YYYY-MM-DD).
+function history(from, to, { days = 7, perDay = 10, before = null } = {}) {
+  return all(
+    `SELECT date(${LOCAL()}) day, count(*) n, sum(ms) ms, sum(ms>=${MIN_PLAY}) plays, min(ts) first, max(ts) last
+    FROM plays WHERE ts >= ? AND ts < ? GROUP BY day HAVING day < ? ORDER BY day DESC LIMIT ?`,
+    from,
+    to,
+    before ?? '9999',
+    days,
+  ).map((d) => ({ ...d, rows: recent(d.first, d.last + 1, perDay) }));
+}
+
+module.exports = { overview, bounds, calendar, artist, track, discovery, search, recent, history };

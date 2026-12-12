@@ -4,6 +4,7 @@ const stats = require('./stats');
 const { importExport } = require('./importer');
 const listenbrainz = require('./listenbrainz');
 const images = require('./images');
+const { enrichGenres } = require('./genres');
 const pcwatch = require('./pcwatch');
 const settings = require('./settings');
 
@@ -29,6 +30,8 @@ const routes = {
       num(q.get('limit'), 200),
       q.get('before') ? Number(q.get('before')) : null,
     ),
+  'GET /api/history': (q) =>
+    stats.history(num(q.get('from'), 0), num(q.get('to'), Date.now() + 1), { days: num(q.get('days'), 7), before: q.get('before') }),
   'GET /api/search': (q) => stats.search(q.get('q') || ''),
   'GET /api/settings': () => settings.publicSettings(),
   'POST /api/settings': async (q, body) => {
@@ -64,7 +67,16 @@ let timer = null;
 function startBackground() {
   if (timer) return;
   // A song just played on this PC gets its cover and artist photo right away, not at the next 10-minute pass.
-  pcwatch.setOnSaved(() => setTimeout(() => images.enrich({ tracks: 5, artists: 5 }).catch(() => {}), 2000));
+  pcwatch.setOnSaved(() =>
+    setTimeout(
+      () =>
+        images
+          .enrich({ tracks: 5, artists: 5 })
+          .then(() => enrichGenres(3))
+          .catch(() => {}),
+      2000,
+    ),
+  );
   pcwatch.start();
   const tick = () =>
     listenbrainz
@@ -75,6 +87,7 @@ function startBackground() {
       .catch((e) => console.error('Last.fm nudge:', e.message))
       .then(() => listenbrainz.sync())
       .then(() => images.enrich())
+      .then(() => enrichGenres())
       .catch((e) => console.error(e));
   tick();
   timer = setInterval(tick, SYNC_EVERY);

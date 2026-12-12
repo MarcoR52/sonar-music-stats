@@ -122,8 +122,8 @@ const prevLabel = () => t(`period.prev.${state.unit}`);
 
 function periodControls() {
   const nav = state.unit !== 'all' && state.unit !== 'custom';
-  return `<div class="controls">
-    <div class="seg" role="group" aria-label="${t('period.label')}">${UNITS.map((u) => `<button data-unit="${u}" class="${state.unit === u ? 'on' : ''}" aria-pressed="${state.unit === u}">${t(`unit.${u}`)}</button>`).join('')}</div>
+  // The selector goes last, against the right edge: what changes with each mode grows to its left and never moves it.
+  return `<div class="controls period">
     ${
       nav
         ? `<button class="btn icon" data-shift="-1" aria-label="${t('period.previous')}">‹</button>
@@ -135,6 +135,7 @@ function periodControls() {
         : ''
     }
     ${state.unit === 'custom' ? `<input type="date" id="d-from" value="${state.from || ''}" aria-label="${t('period.from')}"><input type="date" id="d-to" value="${state.to || ''}" aria-label="${t('period.to')}">` : ''}
+    <div class="seg" role="group" aria-label="${t('period.label')}">${UNITS.map((u) => `<button data-unit="${u}" class="${state.unit === u ? 'on' : ''}" aria-pressed="${state.unit === u}">${t(`unit.${u}`)}</button>`).join('')}</div>
   </div>`;
 }
 function bindPeriod() {
@@ -294,25 +295,40 @@ const persist = () => localStorage.setItem('sonar-period', JSON.stringify({ unit
 const titlebar = (title, sub, right = '') =>
   `<div class="titlebar"><div><h1>${esc(title)}</h1>${sub ? `<p>${sub}</p>` : ''}</div>${right}</div>`;
 
+// At most three names, so a line never grows too long: "A, B, C +2"
+const shortList = (names) => names.slice(0, 3).join(', ') + (names.length > 3 ? ` +${names.length - 3}` : '');
+
 function rankList(items, kind, { limit = 5, big = false, by = state.by, sub = null } = {}) {
   if (!items.length) return `<p class="empty">${t('empty.period')}</p>`;
   const max = Math.max(...items.map((i) => (by === 'plays' ? i.plays : i.ms)));
   return `<ol class="rank${big ? ' big' : ''}">${items
     .slice(0, limit)
     .map((it, i) => {
-      const href = kind === 'artist' ? artistHref(it.name) : kind === 'track' ? trackHref(it.name, it.artist) : artistHref(it.artist);
-      const subtitle = sub
-        ? sub(it)
-        : kind === 'artist'
-          ? `${t('songs', { n: it.tracks })}${it.genres?.length ? ` · ${esc(it.genres.slice(0, 2).join(', '))}` : ''}`
-          : esc(it.artist);
+      const href =
+        kind === 'artist'
+          ? artistHref(it.name)
+          : kind === 'track'
+            ? trackHref(it.name, it.artist)
+            : kind === 'album'
+              ? artistHref(it.artists[0])
+              : null;
+      const name = kind === 'genre' ? genreName(it.name) : it.name;
+      const who = kind === 'artist' ? (it.genres || []).slice(0, 2).map(genreName) : it.artists || [it.artist];
+      // Same order in every ranking: plays · distinct songs · who. The short lists only have room for part of it.
+      const line = [
+        t('plays', { n: it.plays }),
+        kind === 'track' ? '' : t('distinctShort', { n: it.tracks }),
+        kind === 'artist' && !big ? '' : shortList(who),
+      ];
+      const subtitle = sub ? sub(it) : big || kind === 'artist' ? esc(line.filter(Boolean).join(' · ')) : esc(shortList(who));
       const main = by === 'plays' ? t('plays', { n: it.plays }) : dur(it.ms);
-      const second = by === 'plays' ? dur(it.ms) : t('plays', { n: it.plays });
+      // the plays are already under the name
+      const second = by === 'plays' ? dur(it.ms) : '';
       const val = by === 'plays' ? it.plays : it.ms;
-      return `<li><a class="row" href="${href}">
-      <span class="n">${i + 1}</span>${cover(it.image, it.name, kind === 'artist')}
-      <span class="t"><b>${esc(it.name)}</b><span>${subtitle}</span></span>
-      <span class="v"><b>${main}</b>${big ? second : ''}</span></a>
+      return `<li><${href ? `a href="${href}"` : 'div'} class="row">
+      <span class="n">${i + 1}</span>${kind === 'genre' ? genreArt(it.name) : cover(it.image, name, kind === 'artist')}
+      <span class="t"><b>${esc(name)}</b><span${sub ? '' : ` title="${esc(who.join(', '))}"`}>${subtitle}</span></span>
+      <span class="v"><b>${main}</b>${big ? second : ''}</span></${href ? 'a' : 'div'}>
       ${big ? `<span class="bar"><i style="width:${(val / max) * 100}%"></i></span>` : ''}</li>`;
     })
     .join('')}</ol>`;
@@ -322,6 +338,8 @@ function shareRows(rows) {
   const total = rows.reduce((s, r) => s + r.ms, 0) || 1;
   return `<div class="share">${rows.map((r) => `<div class="row"><span>${esc(r.name)}</span><span class="track"><i style="width:${(r.ms / rows[0].ms) * 100}%"></i></span><span class="pct">${pct(r.share ?? r.ms / total)}</span></div>`).join('')}</div>`;
 }
+// "uk garage" → "UK garage", "k-pop" → "K-pop", "alternative r&b" → "Alternative R&B"
+const genreName = (g) => cap(g.replace(/\b(uk|us|edm|idm|r&b|dj|ebm)\b/g, (m) => m.toUpperCase()));
 const deviceName = (code) => (t(`dev.${code}`) === `dev.${code}` ? code : t(`dev.${code}`));
 
 function heatmapHTML(grid) {
@@ -408,7 +426,7 @@ async function viewOverview() {
   const unit = o.series.unit;
   const pk = o.peaks,
     ss = o.sessions.longest;
-  app.innerHTML = `<div class="enter">
+  app.innerHTML = `<div class="${pageClass}">
     ${titlebar(t('ov.title'), `${esc(rangeLabel())} · ${t('plays', { n: tt.plays })}`, periodControls())}
     <section class="kpis" aria-label="${t('ov.title')}">
       <div class="kpi"><div class="label">${t('kpi.time')}</div><div class="value hero">${dur(tt.ms, true)}</div><div class="delta">${cmp ? delta(tt.ms, p.ms, prevLabel()) : t('kpi.perDay', { d: dur(tt.ms / spanDays) })}</div></div>
@@ -446,14 +464,19 @@ async function viewOverview() {
 async function viewTop() {
   const r = range();
   const o = await api(`/api/overview?from=${r.from}&to=${r.to}&by=${state.by}`);
-  const tabs = ['artists', 'tracks', 'albums'];
+  const tabs = ['artists', 'tracks', 'albums', 'genres'];
   if (!tabs.includes(state.tab)) state.tab = 'artists';
-  const list = rankList(
-    state.tab === 'artists' ? o.topArtists : state.tab === 'tracks' ? o.topTracks : o.topAlbums,
-    { artists: 'artist', tracks: 'track', albums: 'album' }[state.tab],
-    { limit: 50, big: true },
-  );
-  app.innerHTML = `<div class="enter">
+  const [items, kind] = {
+    artists: [o.topArtists, 'artist'],
+    tracks: [o.topTracks, 'track'],
+    albums: [o.topAlbums, 'album'],
+    genres: [o.topGenres, 'genre'],
+  }[state.tab];
+  const list =
+    kind === 'genre' && !items.length && o.totals.plays
+      ? `<p class="empty">${t('top.noGenres')}</p>`
+      : `${rankList(items, kind, { limit: 50, big: true })}${kind === 'genre' && items.length ? `<p class="note" style="margin:14px 0 0">${t('top.genresNote')}</p>` : ''}`;
+  app.innerHTML = `<div class="${pageClass}">
     ${titlebar(t('top.title'), esc(rangeLabel()), periodControls())}
     <section class="panel">
       <header>
@@ -496,7 +519,7 @@ async function viewHabits() {
   const yt = cal.years.find((y) => y.y === state.year);
   const st = o.streaks;
   const ymd = (s) => esc(fmtDate(`${s}T12:00:00`));
-  app.innerHTML = `<div class="enter">
+  app.innerHTML = `<div class="${pageClass}">
     ${titlebar(t('hab.title'), esc(rangeLabel()), periodControls())}
     <div class="grid">
       <section class="panel s12"><header><h2>${t('hab.calendar', { y: state.year })}</h2>
@@ -562,14 +585,14 @@ async function viewDiscover() {
           `<div class="fact"><div class="label">${t('dis.hoursN', { n: num(m.h) })}</div><div class="value">${esc(fmtDate(m.ts))}</div></div>`,
       ),
   ].join('');
-  app.innerHTML = `<div class="enter">
+  app.innerHTML = `<div class="${pageClass}">
     ${titlebar(t('dis.title'), esc(rangeLabel()), periodControls())}
     <div class="grid">
       <section class="panel s8"><header><h2>${t('dis.newPerMonth')}</h2><small>${t('dis.last24')}</small></header><div id="ch-new"></div></section>
       <section class="panel s4"><header><h2>${t('dis.milestones')}</h2><small>${t('dis.allTime')}</small></header><div class="facts">${milestones || `<p class="empty">${t('dis.noMilestones')}</p>`}</div></section>
       <section class="panel s6"><header><h2>${t('dis.newIn', { period: esc(inline(rangeLabel())) })}</h2><small>${t('firstTimeArtists', { n: o.newArtists.count })}</small></header>${rankList(o.newArtists.top, 'artist', { limit: 8, sub: (a) => t('dis.playsShort', { n: num(a.plays) }) })}</section>
       <section class="panel s6"><header><h2>${t('dis.obsessions')}</h2><small>${t('dis.obsessionsSub')}</small></header>
-        ${o.obsessions.length ? `<ol class="rank">${o.obsessions.map((x, i) => `<li><a class="row" href="${trackHref(x.track, x.artist)}"><span class="n">${i + 1}</span>${cover(null, x.track)}<span class="t"><b>${esc(x.track)}</b><span>${esc(x.artist)}</span></span><span class="v"><b>${t('days', { n: x.len })}</b>${esc(fmtDate(`${x.start}T12:00:00`, { day: 'numeric', month: 'short' }))}</span></a></li>`).join('')}</ol>` : `<p class="empty">${t('dis.noObsessions')}</p>`}</section>
+        ${o.obsessions.length ? `<ol class="rank">${o.obsessions.map((x, i) => `<li><a class="row" href="${trackHref(x.track, x.artist)}"><span class="n">${i + 1}</span>${cover(x.image, x.track)}<span class="t"><b>${esc(x.track)}</b><span>${esc(x.artist)}</span></span><span class="v"><b>${t('days', { n: x.len })}</b>${esc(fmtDate(`${x.start}T12:00:00`, { day: 'numeric', month: 'short' }))}</span></a></li>`).join('')}</ol>` : `<p class="empty">${t('dis.noObsessions')}</p>`}</section>
       <section class="panel s6"><header><h2>${t('dis.forgotten')}</h2><small>${t('dis.forgottenSub')}</small></header>
         ${
           d.forgotten.length
@@ -608,7 +631,7 @@ async function viewDiscover() {
 async function viewArtist(name) {
   const a = await api(`/api/artist?name=${encodeURIComponent(name)}`);
   const lastDays = Math.round((Date.now() - a.last) / DAY);
-  app.innerHTML = `<div class="enter">
+  app.innerHTML = `<div class="${pageClass}">
     <div class="hero-card">${cover(a.image, a.name, true)}<div>
       <div class="crumb"><a href="#/top" data-tab="artists">${t('art.crumb')}</a></div>
       <h1>${esc(a.name)}</h1>
@@ -617,7 +640,7 @@ async function viewArtist(name) {
         a.genres.length
           ? `<div class="chips">${a.genres
               .slice(0, 5)
-              .map((g) => `<span class="chip">${esc(g)}</span>`)
+              .map((g) => `<span class="chip">${esc(genreName(g))}</span>`)
               .join('')}</div>`
           : ''
       }
@@ -648,7 +671,7 @@ async function viewArtist(name) {
 
 async function viewTrack(artist, name) {
   const tr = await api(`/api/track?name=${encodeURIComponent(name)}&artist=${encodeURIComponent(artist)}`);
-  app.innerHTML = `<div class="enter">
+  app.innerHTML = `<div class="${pageClass}">
     <div class="hero-card">${cover(tr.image, tr.name)}<div>
       <div class="crumb"><a href="${artistHref(tr.artist)}">${esc(tr.artist)}</a>${tr.album ? ` · ${esc(tr.album)}` : ''}</div>
       <h1>${esc(tr.name)}</h1>
@@ -721,7 +744,7 @@ async function viewWrapped() {
     <article class="card"><div class="k">${t('wr.hour')}</div><div><div class="big">${pk.hour.h}:00</div><div class="mid">${t(mood)}</div></div><div class="k">${t('wr.hourSub', { d: dur(pk.hour.ms), a: pk.hour.h, b: pk.hour.h + 1 })}</div></article>
     <article class="card"><div class="k">${t('wr.discoveries')}</div><div><div class="big">${num(o.newArtists.count)}</div><div class="mid">${o.newArtists.count === 1 ? t('wr.newArtist') : t('wr.newArtists')}</div></div><div class="k">${o.newArtists.top[0] ? t('wr.topNew', { name: esc(o.newArtists.top[0].name) }) : t('wr.known')}</div></article>
   </div>`;
-  app.innerHTML = `<div class="enter">${titlebar(t('wr.title'), t('wr.sub', { period: esc(inline(label)) }), periodControls())}${cards}</div>`;
+  app.innerHTML = `<div class="${pageClass}">${titlebar(t('wr.title'), t('wr.sub', { period: esc(inline(label)) }), periodControls())}${cards}</div>`;
   bindPeriod();
 }
 
@@ -747,7 +770,7 @@ async function viewSettings() {
         : s.nudgeOk
           ? t('set.nudgeOk', { time: esc(fmtTime(s.nudgeOk)) })
           : t('set.nudgeSoon');
-  app.innerHTML = `<div class="enter">
+  app.innerHTML = `<div class="${pageClass}">
     ${titlebar(t('set.title'), `${t('set.saved', { plays: t('plays', { n: s.bounds.n }) })}${s.bounds.first ? t('set.since', { date: esc(fmtDate(s.bounds.first)) }) : ''}`)}
     <div class="grid">
       <section class="panel s7"><header><h2>${t('set.import')}</h2></header>
@@ -888,44 +911,82 @@ function dayTitle(ts) {
   if (d.toDateString() === y.toDateString()) return t('his.yesterday');
   return cap(fmtDate(ts, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
 }
-const historyState = { rows: [], done: false };
-function historyHTML() {
-  let html = '',
-    day = '';
-  for (const p of historyState.rows) {
-    const k = new Date(p.ts).toDateString();
-    if (k !== day) {
-      html += `${day ? '</ol></section>' : ''}<section class="panel s12 day"><header><h2>${esc(dayTitle(p.ts))}</h2></header><ol class="plays">`;
-      day = k;
-    }
-    html += playRow(p);
-  }
-  return html + (day ? '</ol></section>' : '');
+// Each day is a panel with its latest songs and its own "show more". Older days load on reaching the end of the page.
+const PER_DAY = 10;
+const DAYS_STEP = 7;
+const historyState = { key: '', days: DAYS_STEP, shown: new Map() }; // what is open, so the periodic refresh keeps it
+function dayHTML(d) {
+  const rest = d.n - d.rows.length;
+  const buttons = [
+    rest > 0 && ['more', t('his.showMore', { n: Math.min(rest, PER_DAY) })],
+    rest > PER_DAY && ['all', t('his.showAll', { n: d.n })],
+    d.rows.length > PER_DAY && ['less', t('his.showLess')],
+  ].filter(Boolean);
+  return `<section class="panel s12 day" data-day="${d.day}">
+    <header><h2>${esc(dayTitle(d.last))}</h2><span class="hint">${t('plays', { n: d.plays })} · ${dur(d.ms)}</span></header>
+    <ol class="plays">${d.rows.map(playRow).join('')}</ol>
+    ${buttons.length ? `<div class="day-more">${buttons.map(([act, label]) => `<button class="btn" data-act="${act}">${label}</button>`).join('')}</div>` : ''}
+  </section>`;
 }
 async function viewHistory() {
   const r = range();
-  const tt = (await api(`/api/overview?from=${r.from}&to=${r.to}`)).totals;
-  historyState.rows = await api(`/api/recent?from=${r.from}&to=${r.to}&limit=300`);
-  historyState.done = historyState.rows.length < 300;
-  const draw = () => {
-    $('#history', app).innerHTML = historyState.rows.length
-      ? historyHTML()
-      : `<section class="panel s12"><p class="empty">${t('empty.period')}</p></section>`;
-    $('#more', app).hidden = historyState.done;
+  const key = rangeLabel();
+  if (!$('#history', app) || historyState.key !== key) Object.assign(historyState, { key, days: DAYS_STEP, shown: new Map() });
+  const fill = async (d) => {
+    const want = Math.min(historyState.shown.get(d.day) || PER_DAY, d.n);
+    if (want > d.rows.length) d.rows = await api(`/api/recent?from=${d.first}&to=${d.last + 1}&limit=${want}`);
+    else d.rows.length = Math.min(d.rows.length, want);
+    return d;
   };
-  app.innerHTML = `<div class="enter">
-    ${titlebar(t('his.title'), t('his.sub', { plays: t('plays', { n: tt.plays }), period: esc(inline(rangeLabel())) }), periodControls())}
-    <div class="grid" id="history"></div>
-    <div class="more-wrap"><button class="btn" id="more" hidden>${t('his.more')}</button></div></div>`;
+  const load = async (count, before) => {
+    const list = await api(`/api/history?from=${r.from}&to=${r.to}&days=${count}${before ? `&before=${before}` : ''}`);
+    return Promise.all(list.map(fill));
+  };
+  const [{ totals }, days] = await Promise.all([api(`/api/overview?from=${r.from}&to=${r.to}`), load(historyState.days)]);
+  let done = days.length < historyState.days;
+  app.innerHTML = `<div class="${pageClass}">
+    ${titlebar(t('his.title'), t('his.sub', { plays: t('plays', { n: totals.plays }), period: esc(inline(rangeLabel())) }), periodControls())}
+    <div class="grid" id="history">${days.length ? days.map(dayHTML).join('') : `<section class="panel s12"><p class="empty">${t('empty.period')}</p></section>`}</div>
+    <div id="history-end"></div></div>`;
   bindPeriod();
-  draw();
-  $('#more', app).onclick = async () => {
-    const last = historyState.rows[historyState.rows.length - 1];
-    const next = await api(`/api/recent?from=${r.from}&to=${r.to}&limit=300&before=${last.ts}`);
-    historyState.rows.push(...next);
-    historyState.done = next.length < 300;
-    draw();
+
+  const grid = $('#history', app);
+  grid.onclick = async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    const old = e.target.closest('.day');
+    const d = days.find((x) => x.day === old.dataset.day);
+    const had = d.rows.length;
+    historyState.shown.set(d.day, act === 'more' ? had + PER_DAY : act === 'all' ? d.n : PER_DAY);
+    await fill(d);
+    if (!old.isConnected) return;
+    old.insertAdjacentHTML('afterend', dayHTML(d));
+    const now = old.nextElementSibling;
+    old.remove();
+    if (act === 'less') {
+      // the day may have shrunk far above: go back to its title
+      if (now.getBoundingClientRect().top < 0) now.scrollIntoView({ block: 'start' });
+      $('[data-act]', now)?.focus({ preventScroll: true });
+    } else now.querySelectorAll('.plays .row')[had]?.focus({ preventScroll: true, focusVisible: false });
   };
+
+  const end = $('#history-end', app);
+  const observer = new IntersectionObserver(
+    async ([entry]) => {
+      if (!end.isConnected) return observer.disconnect();
+      if (!entry.isIntersecting) return;
+      observer.unobserve(end);
+      const next = await load(DAYS_STEP, days.at(-1).day);
+      if (!end.isConnected) return;
+      days.push(...next);
+      historyState.days = days.length;
+      grid.insertAdjacentHTML('beforeend', next.map(dayHTML).join(''));
+      done = next.length < DAYS_STEP;
+      if (!done) observer.observe(end); // fires again if the end is still in view
+    },
+    { root: app, rootMargin: '600px' },
+  );
+  if (!done) observer.observe(end);
 }
 
 // ---------- router ----------
@@ -938,7 +999,31 @@ const ROUTES = {
   history: viewHistory,
   settings: viewSettings,
 };
+// Entering a section animates it in. Anything that redraws the section already open (period, tabs, order, periodic
+// refresh) swaps the content at once: only the marker of the selector moves.
+let pageClass = 'page enter';
+const marks = () => [...app.querySelectorAll('.seg')].map((seg) => $('.on', seg)).map((b) => b && { x: b.offsetLeft, w: b.offsetWidth });
+function slideMarks(before) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const segs = [...app.querySelectorAll('.seg')];
+  if (segs.length !== before.length) return;
+  segs.forEach((seg, i) => {
+    const on = $('.on', seg);
+    const was = before[i];
+    if (!on || !was || (was.x === on.offsetLeft && was.w === on.offsetWidth)) return;
+    on.animate(
+      [
+        { left: `${was.x - on.offsetLeft}px`, width: `${was.w}px` },
+        { left: 0, width: `${on.offsetWidth}px` },
+      ],
+      { duration: 200, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)', pseudoElement: '::before' },
+    );
+  });
+}
 async function render() {
+  const inPlace = !!$('.page', app);
+  const before = inPlace ? marks() : [];
+  pageClass = inPlace ? 'page' : 'page enter';
   const [, view = 'overview', ...args] = location.hash.split('/');
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', a.dataset.nav === view));
   if (!state.bounds) state.bounds = (await api('/api/status')).bounds;
@@ -948,31 +1033,24 @@ async function render() {
     else if (view === 'track') await viewTrack(decodeURIComponent(args[0]), decodeURIComponent(args.slice(1).join('/')));
     else if (!state.bounds.n && view !== 'settings') location.hash = '#/settings';
     else await (ROUTES[view] || viewOverview)();
+    if (inPlace) slideMarks(before);
   } catch (e) {
     failed(e);
   }
 }
-// Redraws the open section in place: no entrance animation and the scroll position is kept. Skipped while the user
-// is typing, has the period picker open or is paging through the history, so nothing is interrupted.
+// Redraws the open section in place, keeping the scroll position. Skipped while the user
+// is typing or has the period picker open, so nothing is interrupted.
 let refreshing = false;
 async function quietRefresh() {
   const picker = $('#picker', app);
-  const busy =
-    document.activeElement?.matches('input, textarea, select') ||
-    (picker && !picker.hidden) ||
-    (location.hash.startsWith('#/history') && historyState.rows.length > 300);
+  const busy = document.activeElement?.matches('input, textarea, select') || (picker && !picker.hidden);
   if (busy || refreshing || document.hidden) return;
   refreshing = true;
   const top = app.scrollTop;
-  document.body.classList.add('quiet');
   try {
     await render();
-    // Drop the entrance-animation class from the redrawn section before the browser paints it, so the animation
-    // never starts (removing only the `quiet` class afterwards would start it).
-    app.querySelector('.enter')?.classList.remove('enter');
   } finally {
     app.scrollTop = top;
-    document.body.classList.remove('quiet');
     refreshing = false;
   }
 }

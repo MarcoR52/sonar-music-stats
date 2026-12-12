@@ -24,7 +24,7 @@ completo que puedes abrir cuando quieras.
 ## Funciones
 
 - **Cualquier periodo:** semana, mes, año, todo el historial o un rango propio, con un calendario para saltar a cualquier fecha.
-- **Tops:** tus 50 artistas, canciones y álbumes, por tiempo o por reproducciones, con portadas reales.
+- **Tops:** tus 50 artistas, canciones, álbumes y géneros, por tiempo o por reproducciones, con portadas reales.
 - **Hábitos:** calendario anual estilo GitHub, mapa de calor por día y hora, rachas, sesiones, saltos, aleatorio y dispositivos.
 - **Descubrimiento:** artistas nuevos cada mes, hitos, "obsesiones" (días seguidos con una canción) y favoritas olvidadas.
 - **Historial:** cada escucha, día a día, con su hora, cuánto la escuchaste y de dónde llegó (este PC u otro dispositivo).
@@ -84,7 +84,8 @@ mostrar en la interfaz y solo se envía a listenbrainz.org.
   escuchas seguidas de la misma fuente son una repetición real y cuentan las dos. Las colaboraciones cuentan para
   todos sus artistas.
 - **Portadas:** salen del servicio público oEmbed de Spotify, con los identificadores de canción de tus datos. Las
-  fotos de artista y las portadas que falten salen de la búsqueda pública de Deezer. No hace falta ninguna clave.
+  fotos de artista y las portadas que falten salen de la búsqueda pública de Deezer.
+- **Géneros:** de [MusicBrainz](https://musicbrainz.org) o, si no los tiene, de la búsqueda pública de iTunes. No hace falta ninguna clave.
 
 ## Desarrollo
 
@@ -107,6 +108,7 @@ Tu historial de escucha nunca sale de tu PC. Sonar solo se conecta a:
 
 - **ListenBrainz**, para leer tu historial público (solo si pones tu usuario).
 - **El servicio oEmbed de Spotify** y **la búsqueda de Deezer**, para las portadas.
+- **MusicBrainz** y **la búsqueda de iTunes**, para los géneros de tus artistas.
 - **GitHub**, para buscar actualizaciones.
 
 ## Licencia

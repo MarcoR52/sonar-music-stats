@@ -57,3 +57,17 @@ test('listens far apart are never merged', () => {
   insertPlay({ ...song, ts: T0, origin: 'lb-lastfm' });
   assert.equal(insertPlay({ ...song, ts: T0 + 20 * MIN, origin: 'lb-spotify' }), true);
 });
+
+test('once all the artists of a song are known, every play of it credits them', () => {
+  const credits = () =>
+    db
+      .prepare('SELECT count(*) n FROM credits GROUP BY play_id ORDER BY play_id')
+      .all()
+      .map((r) => r.n);
+  const pc = { ...song, source: 'pc', origin: 'pc' };
+  insertPlay({ ...pc, ts: T0 }); // Windows only names the main artist
+  insertPlay({ ...song, ts: T0 + 60 * MIN, origin: 'lb-spotify', artist: 'Korashe, Kfé', artists: ['Korashe', 'Kfé'] });
+  insertPlay({ ...pc, ts: T0 + 120 * MIN });
+  assert.deepEqual(credits(), [2, 2, 2]);
+  assert.equal(db.prepare("SELECT count(*) n FROM plays WHERE artist = 'Korashe, Kfé'").get().n, 3);
+});

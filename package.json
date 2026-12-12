@@ -1,7 +1,7 @@
 {
   "name": "sonar-music-stats",
   "productName": "Sonar",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Your Spotify listening stats, on your desktop, kept forever.",
   "author": "Marco",
   "license": "MIT",

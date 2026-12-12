@@ -17,6 +17,8 @@ let onSaved = () => {}; // set by the API: fetch the artwork of a song as soon a
 
 const keyOf = (p) => `${p.title}\u0001${p.artist}`;
 
+let opened = false; // whether a first song has been seen since Sonar started
+
 function finish(reason) {
   if (!cur) return;
   const c = cur;
@@ -65,10 +67,12 @@ function onState(s) {
       album: p.album,
       dur: p.dur,
       start: s.t - (p.pos || 0),
-      played: 0,
+      // Sonar was opened mid-song: what had already played counts too.
+      played: opened ? 0 : Math.min(p.pos || 0, p.dur || p.pos || 0),
       last: s.t,
       lastPos: p.pos,
     };
+    opened = true;
     return;
   }
   if (playing) {

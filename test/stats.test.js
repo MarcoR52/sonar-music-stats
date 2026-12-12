@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { insertPlay, trimOverlaps, db, MIN, reset } = require('./helpers');
+const { insertPlay, db, MIN, reset } = require('./helpers');
 const stats = require('../src/server/stats');
 
 const DAY = 86400000;
@@ -22,25 +22,57 @@ test('streaks: current run and record', () => {
 });
 
 test('plays under 30 s count as time but not as plays', () => {
-  play(at(0, 9), { ms: 20000 });
-  play(at(0, 10));
+  play(at(1, 9), { ms: 20000 });
+  play(at(1, 10));
   const t = stats.overview(0, Date.now() + 1).totals;
   assert.equal(t.plays, 1);
   assert.equal(t.ms, 20000 + 3 * MIN);
 });
 
-test('a skipped Last.fm song is trimmed to where the next one starts', () => {
-  const start = at(0, 8);
-  insertPlay({ track: 'Skipped', artist: 'A', ts: start, ms: 4 * MIN, source: 'listenbrainz', origin: 'lb-lastfm' });
-  insertPlay({ track: 'Next', artist: 'B', ts: start + MIN, ms: 3 * MIN, source: 'listenbrainz', origin: 'lb-lastfm' });
-  trimOverlaps();
-  assert.equal(db.prepare("SELECT ms FROM plays WHERE track = 'Skipped'").get().ms, MIN);
+test('top genres add up the plays of the artists that have them', () => {
+  const genre = db.prepare('INSERT OR REPLACE INTO artists(akey, name, genres) VALUES (?,?,?)');
+  genre.run('a', 'A', '["pop","house"]');
+  genre.run('b', 'B', '["pop"]');
+  play(at(1, 9));
+  play(at(1, 10));
+  play(at(1, 11), { artist: 'B' });
+  play(at(1, 12), { artist: 'No genre' });
+  const g = stats.overview(0, Date.now() + 1, 'plays').topGenres;
+  assert.deepEqual(
+    g.map((x) => [x.name, x.plays, x.tracks, x.artists]),
+    [
+      ['pop', 3, 3, ['A', 'B']],
+      ['house', 2, 2, ['A']],
+    ],
+  );
 });
 
-test('real listening time from this PC is never trimmed', () => {
-  const start = at(0, 8);
-  play(start, { track: 'Real', ms: 4 * MIN });
-  play(start + MIN, { track: 'Other' });
-  trimOverlaps();
-  assert.equal(db.prepare("SELECT ms FROM plays WHERE track = 'Real'").get().ms, 4 * MIN);
+test('obsessions: days in a row on one song, most played first, with its cover', () => {
+  [3, 2, 1].forEach((d) => {
+    play(at(d, 9), { track: 'Once' });
+    play(at(d, 10), { track: 'Twice' });
+    play(at(d, 11), { track: 'Twice' });
+  });
+  db.prepare('INSERT OR REPLACE INTO tracks(tkey, image) VALUES (?,?)').run('twice|a', 'cover.jpg');
+  const o = stats.overview(0, Date.now() + 1).obsessions;
+  assert.deepEqual(
+    o.map((x) => [x.track, x.len, x.image]),
+    [
+      ['Twice', 3, 'cover.jpg'],
+      ['Once', 3, null],
+    ],
+  );
+});
+
+test('history: days newest first, ten songs each and paged by day', () => {
+  for (let i = 0; i < 12; i++) play(at(1, 9) + i * 5 * 60000, { track: `Song ${i}` });
+  play(at(2, 9), { track: 'Older' });
+  const [a, b] = stats.history(0, Date.now() + 1);
+  assert.deepEqual([a.n, a.rows.length, a.rows[0].track], [12, 10, 'Song 11']);
+  assert.deepEqual([b.n, b.rows[0].track], [1, 'Older']);
+  const next = stats.history(0, Date.now() + 1, { days: 1, before: a.day });
+  assert.deepEqual(
+    next.map((d) => d.day),
+    [b.day],
+  );
 });
