@@ -9,6 +9,7 @@
 const SEC = 1000;
 const SAME = 2 * SEC; // two reports of the same instant
 const JITTER = 30 * SEC; // Last.fm start times run some seconds ahead of the previous song's end
+const LONG_PAUSE = 12 * 3600 * SEC;
 const DEFAULT_MS = 200 * SEC; // length assumed until the real one is known
 
 // First position of a list ordered by time whose ts is not before `ts`.
@@ -92,9 +93,14 @@ function buildTimeline(listens, { durationOf = () => 0, backfillUntil = 0 } = {}
     const known = lengthOf(e);
     const dur = known || DEFAULT_MS;
     const earliest = Math.max(prevEnd - JITTER, e.ts - dur - 30 * 60 * SEC);
-    const match = startsOf(e.tkey, earliest, e.ts)
+    let match = startsOf(e.tkey, earliest, e.ts)
       .filter((l) => !used.has(l) && l.ts < e.ts)
       .pop();
+    if (!match) {
+      // Paused for a long time: the last thing that started was this song, and nothing else has ended since.
+      const last = starts[firstFrom(starts, e.ts) - 1];
+      if (last?.tkey === e.tkey && !used.has(last) && last.ts >= prevEnd - JITTER && e.ts - last.ts < LONG_PAUSE) match = last;
+    }
     if (match) used.add(match);
     const start = match ? (prevEnd - match.ts <= JITTER ? Math.max(match.ts, prevEnd) : match.ts) : Math.max(e.ts - dur, prevEnd);
     plays.push({ ...e, start, ms: Math.max(SEC, Math.min(dur, e.ts - start)), est: !known });

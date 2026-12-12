@@ -1,7 +1,7 @@
 // The screens of Wrapped. Each one is { id, chapter, secs, draw(g, f) }; `f` is the frame: size, safe box, time, colours
 // and text sizes. `hold` waits for a button and `ask` for an answer.
 
-const noVersion = (title) => title.replace(/\s*[([].*$/, '') || title; // "Pinky (feat. X)" → "Pinky"
+const noVersion = (title) => songName(title).replace(/\s*[([].*$/, '') || title; // "Pinky (feat. X)" → "Pinky"
 const WR_PACE = 0.75; // everything moves at this speed, so there is time to look
 // Where the covers of the first screen float: across, down and size.
 const WR_FLOAT = {

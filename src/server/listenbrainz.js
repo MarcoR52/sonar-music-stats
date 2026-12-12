@@ -1,6 +1,7 @@
 // Live capture from ListenBrainz (free public API, no key).
 // ListenBrainz records what plays on Spotify on any device, even while this PC is off.
-const { db, DATA_DIR, kvGet, kvSet, insertPlay, completePlay, cleanText, tkeyOf, tx, log } = require('./db');
+const { db, DATA_DIR, snapshot, kvGet, kvSet, insertPlay, completePlay, cleanText, tkeyOf, tx, log } = require('./db');
+const { request } = require('./net');
 const { indexBySong, buildTimeline, samePlay, clipTo } = require('./timeline');
 const path = require('node:path');
 const settings = require('./settings');
@@ -11,7 +12,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function get(path) {
   for (let i = 0; i < 4; i++) {
-    const r = await fetch(`${API}${path}`, { headers: { 'User-Agent': 'Sonar/1.0 (estadisticas personales)' } });
+    const r = await request(`${API}${path}`, { headers: { 'User-Agent': 'Sonar/1.0 (estadisticas personales)' } });
     if (r.status === 429) {
       await sleep((Number(r.headers.get('X-RateLimit-Reset-In')) || 5) * 1000);
       continue;
@@ -118,7 +119,7 @@ async function syncListenBrainz() {
   let maxTs = null,
     newest = last;
   const batch = [];
-  for (let page = 0; page < 500; page++) {
+  for (;;) {
     // The API does not accept min_ts and max_ts together: page down with max_ts and stop at what is already stored.
     const q = new URLSearchParams({ count: '1000' });
     if (maxTs) q.set('max_ts', String(maxTs));
@@ -132,11 +133,12 @@ async function syncListenBrainz() {
       }
     const oldest = listens[listens.length - 1].listened_at;
     if (oldest <= since || listens.length < 1000) break;
+    if (maxTs && oldest >= maxTs) break; // it does not move: the end, or a fault of the service
     maxTs = oldest;
   }
   batch.reverse(); // oldest first
   if (rebuild && batch.length && db.prepare("SELECT 1 FROM plays WHERE source = 'listenbrainz' LIMIT 1").get())
-    db.prepare('VACUUM INTO ?').run(path.join(DATA_DIR, `sonar-before-rebuild-${Date.now()}.db`));
+    snapshot(path.join(DATA_DIR, `sonar-before-rebuild-${Date.now()}.db`));
   const added = batch.length ? storeListens(batch, since ? since * 1000 + MARGIN : 0) : 0;
   if (batch.length) kvSet('lb_timeline', TIMELINE);
   kvSet('lb_since', newest);
@@ -167,8 +169,9 @@ async function nudgeLastfm({ force = false } = {}) {
   // Continue from the last imported play instead of importing everything again.
   const li = await get(`/latest-import?user_name=${encodeURIComponent(user())}&service=lastfm`).catch(() => null);
   const from = Number(li?.latest_import) || 0;
-  const r = await fetch('https://listenbrainz.org/settings/music-services/lastfm/connect/', {
+  const r = await request('https://listenbrainz.org/settings/music-services/lastfm/connect/', {
     method: 'POST',
+    redirect: 'manual', // the session is for this address only
     headers: {
       'Content-Type': 'application/json',
       Cookie: cookie,
@@ -179,7 +182,7 @@ async function nudgeLastfm({ force = false } = {}) {
     body: JSON.stringify({ external_user_id: lfm, latest_listened_at: from ? new Date(from * 1000).toISOString() : null }),
   });
   const body = await r.json().catch(() => ({}));
-  if (r.status === 401 || r.status === 403) {
+  if (r.status === 401 || r.status === 403 || (r.status >= 300 && r.status < 400)) {
     kvSet('lb_nudge_error', 'session-expired');
     return { error: 'session-expired' };
   }

@@ -3,11 +3,13 @@
 //  - iTunes' public search, when Deezer has neither, or when it may be a reissue (its date would be too recent).
 // Only exact title and artist matches count. Anything not found is retried after 30 days.
 const { db } = require('./db');
+const { request } = require('./net');
+const { withoutEdition } = require('./titles');
 
 const RETRY = 30 * 86400000;
 const ITUNES_WAIT = 3100; // it allows about 20 searches a minute
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const bare = (s) => String(s || '').replace(/\s*[([].*$/, '');
+const bare = (s) => withoutEdition(s || '').replace(/\s*[([].*$/, '');
 const norm = (s) =>
   bare(s)
     .normalize('NFD')
@@ -24,7 +26,7 @@ const yearOf = (date) => {
   return y > 1900 && y <= new Date().getFullYear() + 1 ? y : null;
 };
 async function getJSON(url) {
-  const r = await fetch(url, { headers: { 'User-Agent': 'Sonar/1.0 (estadisticas personales)' } });
+  const r = await request(url, { headers: { 'User-Agent': 'Sonar/1.0 (estadisticas personales)' } });
   if (!r.ok) throw new Error(`${new URL(url).hostname} answered ${r.status}`);
   const j = await r.json();
   if (j?.error?.code === 4) throw new Error('Deezer is busy');

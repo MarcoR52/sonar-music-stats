@@ -1536,3 +1536,59 @@ main:has(.wr) {
 .wr-options b {
   overflow-wrap: anywhere;
 }
+
+/* genres of an artist: editor */
+.chip.edit {
+  border: 1px dashed var(--control);
+  background: none;
+  cursor: pointer;
+}
+.chip.edit:hover {
+  color: var(--text);
+}
+.genre-edit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 10px;
+}
+.genre-edit .chips {
+  margin: 0;
+}
+.genre-edit .chips button {
+  gap: 6px;
+  border: 0;
+  cursor: pointer;
+}
+.genre-edit .chips button:hover {
+  color: var(--text);
+}
+.genre-edit form,
+.genre-edit .row {
+  display: flex;
+  gap: 8px;
+}
+.genre-edit input {
+  width: 240px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+}
+
+.facts.four {
+  grid-template-columns: repeat(4, 1fr);
+}
+/* the small lists have more room for the names in a narrow window */
+@media (max-width: 1320px) {
+  .s4 .rank:not(.big) li {
+    grid-template-columns: 14px 36px minmax(0, 1fr) auto;
+    gap: 9px;
+  }
+  .s4 .rank:not(.big) .cover {
+    width: 36px;
+    height: 36px;
+  }
+}

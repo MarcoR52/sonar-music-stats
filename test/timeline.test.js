@@ -123,3 +123,16 @@ test('a long history is rebuilt quickly', () => {
   assert.equal(plays.length, 20000);
   assert.ok(performance.now() - t < 3000); // comparing every listen with all the others took about 8 s
 });
+
+test('a song paused for an hour and then finished is one play', () => {
+  assert.deepEqual(run([lf('a', 0), sp('a', 3781, 258), lf('b', 3781), sp('b', 4012, 231)]), [
+    ['a', 0, 258],
+    ['b', 3781, 231],
+  ]);
+  // with another song in between, they are two
+  assert.deepEqual(run([lf('a', 0), sp('b', 500, 200), sp('a', 3781, 258)]), [
+    ['a', 0, 258],
+    ['b', 300, 200],
+    ['a', 3523, 258],
+  ]);
+});

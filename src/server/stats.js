@@ -1,6 +1,6 @@
 // Every statistic, computed in SQLite using this PC's local time.
 // A "play" counts from 30 s listened (the same rule Spotify uses).
-const { db, akeyOf, tkeyOf } = require('./db');
+const { db, akeyOf, keyText, tkeyOf } = require('./db');
 
 const MIN_PLAY = 30000;
 const DAY = 86400000;
@@ -398,11 +398,12 @@ function artist(name) {
     k,
   );
   if (!base?.name) return null;
-  const meta = one('SELECT image, genres FROM artists WHERE akey=?', k) || {};
+  const meta = one('SELECT image, genres, genres_manual manual FROM artists WHERE akey=?', k) || {};
   return {
     ...base,
     image: meta.image,
     genres: parseGenres(meta.genres),
+    genresManual: !!meta.manual,
     ...rankOf('akey', k, 'aplays'),
     topTracks: all(
       `SELECT max(p.track) name, max(p.credit) artist, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, min(p.ts) first, max(t.image) image
@@ -466,12 +467,12 @@ function discovery() {
 }
 
 function search(q) {
-  const like = `%${q.toLowerCase()}%`;
+  const like = `%${keyText(q)}%`;
   return {
     artists: all(`SELECT max(artist) name, sum(ms) ms FROM aplays WHERE akey LIKE ? GROUP BY akey ORDER BY ms DESC LIMIT 6`, like),
     tracks: all(
-      `SELECT max(track) name, max(artist) artist, sum(ms) ms FROM plays WHERE lower(track) LIKE ? GROUP BY tkey ORDER BY ms DESC LIMIT 6`,
-      like,
+      `SELECT max(track) name, max(artist) artist, sum(ms) ms FROM plays WHERE tkey LIKE ? GROUP BY tkey ORDER BY ms DESC LIMIT 6`,
+      `${like}|%`, // the title is the first part of the key
     ),
   };
 }

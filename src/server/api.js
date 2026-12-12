@@ -1,10 +1,10 @@
 // Sonar's internal API. The desktop app serves it through its own `sonar://` protocol: no network port is opened.
-const { db, DATA_DIR } = require('./db');
+const { db, DATA_DIR, snapshot } = require('./db');
 const stats = require('./stats');
 const { importExport } = require('./importer');
 const listenbrainz = require('./listenbrainz');
 const images = require('./images');
-const { enrichGenres } = require('./genres');
+const { enrichGenres, setGenres, knownGenres } = require('./genres');
 const { enrichYears } = require('./years');
 const pcwatch = require('./pcwatch');
 const settings = require('./settings');
@@ -25,6 +25,13 @@ const routes = {
   'GET /api/wrapped': (q) => stats.wrapped(num(q.get('from'), 0), num(q.get('to'), Date.now() + 1)),
   'GET /api/calendar': (q) => stats.calendar(num(q.get('year'), new Date().getFullYear())),
   'GET /api/artist': (q) => stats.artist(q.get('name') || ''),
+  'GET /api/genres': () => knownGenres(),
+  'POST /api/genres': async (q, body) => {
+    const { name, genres } = JSON.parse(await body());
+    const saved = setGenres(String(name || ''), genres);
+    if (!saved) enrichGenres().catch(() => {}); // back to automatic: looked up again
+    return { genres: saved };
+  },
   'GET /api/track': (q) => stats.track(q.get('name') || '', q.get('artist') || ''),
   'GET /api/discovery': () => stats.discovery(),
   'GET /api/recent': (q) =>
@@ -110,9 +117,4 @@ const bigArt = (url) =>
     .replace(/ab6761610000(5174|f178)/, 'ab6761610000e5eb')
     .replace(/\/\d+x\d+-/, '/1000x1000-');
 
-// Consistent snapshot of the database for backups.
-function backupTo(file) {
-  db.exec(`VACUUM INTO '${String(file).replace(/'/g, "''")}'`);
-}
-
-module.exports = { knownArt, bigArt, handle, startBackground, backupTo, DATA_DIR };
+module.exports = { knownArt, bigArt, handle, startBackground, backupTo: snapshot, DATA_DIR };

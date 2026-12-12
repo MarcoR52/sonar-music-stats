@@ -86,7 +86,8 @@ mostrar en la interfaz y solo se envía a listenbrainz.org.
   todos sus artistas.
 - **Portadas:** salen del servicio público oEmbed de Spotify, con los identificadores de canción de tus datos. Las
   fotos de artista y las portadas que falten salen de la búsqueda pública de Deezer.
-- **Géneros:** de [MusicBrainz](https://musicbrainz.org) o, si no los tiene, de la búsqueda pública de iTunes. No hace falta ninguna clave.
+- **Géneros:** de [MusicBrainz](https://musicbrainz.org) o, si no los tiene, de Wikidata, iTunes y Deezer. Puedes corregirlos en la ficha de
+  cada artista. No hace falta ninguna clave.
 
 ## Desarrollo
 
@@ -109,7 +110,7 @@ Tu historial de escucha nunca sale de tu PC. Sonar solo se conecta a:
 
 - **ListenBrainz**, para leer tu historial público (solo si pones tu usuario).
 - **El servicio oEmbed de Spotify** y **la búsqueda de Deezer**, para las portadas y los artistas de cada canción.
-- **MusicBrainz** y **la búsqueda de iTunes**, para los géneros de tus artistas. Deezer e iTunes dan también el año de tus
+- **MusicBrainz**, **Wikidata** y **la búsqueda de iTunes**, para los géneros de tus artistas. Deezer e iTunes dan también el año de tus
   canciones, para la edad musical.
 - **GitHub**, para buscar actualizaciones.
 

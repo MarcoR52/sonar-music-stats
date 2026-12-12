@@ -63,11 +63,20 @@ function cover(img, name, round = false) {
 
   return `<div class="cover ph${round ? ' round' : ''}" style="background:hsl(${hue(name)} 42% 74%)" aria-hidden="true">${esc(initial(name))}</div>`;
 }
+// "New Slang - 2021 Remaster" → "New Slang": the edition is only said on the page of the song.
+const songName = (n) =>
+  String(n).replace(/\s*[-–([]\s*(\d{4}\s+)?(digital(ly)?\s+)?remaster(ed|izado|izada)?(\s+\d{4})?(\s+version)?\s*[)\]]?\s*$/i, '') ||
+  String(n);
 const artistHref = (a) => `#/artist/${encodeURIComponent(a)}`;
 const trackHref = (tr, a) => `#/track/${encodeURIComponent(a)}/${encodeURIComponent(tr)}`;
 
 // ---------- period ----------
-const saved = JSON.parse(localStorage.getItem('sonar-period') || 'null');
+let saved = null;
+try {
+  saved = JSON.parse(localStorage.getItem('sonar-period'));
+} catch {
+  // damaged: the default period
+}
 const state = {
   unit: saved?.unit || 'month',
   offset: 0,
@@ -150,9 +159,9 @@ function bindPeriod() {
         state.offset = 0;
         if (state.unit === 'custom' && !state.from) {
           const d = new Date();
-          state.to = d.toISOString().slice(0, 10);
+          state.to = isoDay(d);
           d.setDate(d.getDate() - 29);
-          state.from = d.toISOString().slice(0, 10);
+          state.from = isoDay(d);
         }
         persist();
         render();
@@ -316,7 +325,7 @@ function rankList(items, kind, { limit = 5, big = false, by = state.by, sub = nu
             : kind === 'album'
               ? artistHref(it.artists[0])
               : null;
-      const name = kind === 'genre' ? genreName(it.name) : it.name;
+      const name = kind === 'genre' ? genreName(it.name) : kind === 'track' ? songName(it.name) : it.name;
       const who = kind === 'artist' ? (it.genres || []).slice(0, 2).map(genreName) : it.artists || [it.artist];
       // Same order in every ranking: plays · distinct songs · who. The short lists only have room for part of it.
       const line = [
@@ -434,14 +443,29 @@ function failed(e) {
 }
 
 // ---------- views ----------
+// What a section asks for to draw itself. If the user has gone somewhere else by the time it arrives, it is dropped:
+// otherwise a slow section would be drawn over the one that is open.
+let turn = 0;
+const STALE = Symbol('stale');
+function pageApi(path) {
+  const mine = turn;
+  const check = (pass) => (x) => {
+    if (mine !== turn) throw STALE;
+    return pass(x);
+  };
+  return api(path).then(
+    check((x) => x),
+    check((e) => Promise.reject(e)),
+  );
+}
 // Asks only for the statistics a section shows.
-const stats = (r, only, by = 'ms') => api(`/api/overview?from=${r.from}&to=${r.to}&by=${by}&only=${only}`);
+const stats = (r, only, by = 'ms') => pageApi(`/api/overview?from=${r.from}&to=${r.to}&by=${by}&only=${only}`);
 
 async function viewOverview() {
   const r = range();
   const [o, latest] = await Promise.all([
-    stats(r, 'totals,previous,series,peaks,sessions,newArtists,streaks,topArtists,topTracks,topAlbums,heatmap,habits'),
-    api('/api/recent?limit=10'),
+    stats(r, 'totals,previous,series,peaks,sessions,newArtists,streaks,topArtists,topTracks,topAlbums,topGenres,heatmap,habits'),
+    pageApi('/api/recent?limit=10'),
   ]);
   const tt = o.totals,
     p = o.previous,
@@ -465,10 +489,11 @@ async function viewOverview() {
       <section class="panel s4"><header><h2>${t('ov.topArtists')}</h2><a href="#/top" data-tab="artists">${t('ov.see50')}</a></header>${rankList(o.topArtists, 'artist')}</section>
       <section class="panel s4"><header><h2>${t('ov.topTracks')}</h2><a href="#/top" data-tab="tracks">${t('ov.see50')}</a></header>${rankList(o.topTracks, 'track')}</section>
       <section class="panel s4"><header><h2>${t('ov.topAlbums')}</h2><a href="#/top" data-tab="albums">${t('ov.see50')}</a></header>${rankList(o.topAlbums, 'album')}</section>
-      <section class="panel s4"><header><h2>${t('ov.highlights')}</h2></header><div class="facts">
+      <section class="panel s4"><header><h2>${t('ov.topGenres')}</h2><a href="#/top" data-tab="genres">${t('ov.see50')}</a></header>${!o.topGenres.length && tt.plays ? `<p class="empty">${t('top.noGenres')}</p>` : rankList(o.topGenres, 'genre')}</section>
+      <section class="panel s12"><header><h2>${t('ov.highlights')}</h2></header><div class="facts four">
         <div class="fact"><div class="label">${t('ov.bestDay')}</div><div class="value">${pk.day ? dur(pk.day.ms) : '—'}</div><div class="sub">${pk.day ? esc(fmtDay(pk.day.d)) : ''}</div></div>
         <div class="fact"><div class="label">${t('ov.favHour')}</div><div class="value">${pk.hour ? `${pk.hour.h}:00 – ${pk.hour.h + 1}:00` : '—'}</div><div class="sub">${pk.hour ? t('ov.inThatHour', { d: dur(pk.hour.ms) }) : ''}</div></div>
-        <div class="fact"><div class="label">${t('ov.loop')}</div><div class="value">${pk.loop ? `<a href="${trackHref(pk.loop.track, pk.loop.artist)}">${esc(pk.loop.track)}</a>` : '—'}</div><div class="sub">${pk.loop ? t('ov.loopSub', { n: pk.loop.n, date: esc(fmtDate(`${pk.loop.d}T12:00:00`, { day: 'numeric', month: 'long' })) }) : ''}</div></div>
+        <div class="fact"><div class="label">${t('ov.loop')}</div><div class="value">${pk.loop ? `<a href="${trackHref(pk.loop.track, pk.loop.artist)}">${esc(songName(pk.loop.track))}</a>` : '—'}</div><div class="sub">${pk.loop ? t('ov.loopSub', { n: pk.loop.n, date: esc(fmtDate(`${pk.loop.d}T12:00:00`, { day: 'numeric', month: 'long' })) }) : ''}</div></div>
         <div class="fact"><div class="label">${t('ov.longest')}</div><div class="value">${ss ? dur(ss.ms) : '—'}</div><div class="sub">${ss ? t('ov.longestSub', { songs: t('songs', { n: ss.tracks }), date: esc(fmtDate(ss.start, { day: 'numeric', month: 'short' })) }) : ''}</div></div>
       </div></section>
       <section class="panel s7"><header><h2>${t('ov.when')}</h2><small>${t('ov.whenSub')}</small></header>${heatmapHTML(o.heatmap)}</section>
@@ -530,7 +555,7 @@ async function viewTop() {
 
 async function viewHabits() {
   const r = range();
-  const [o, cal] = await Promise.all([stats(r, 'habits,heatmap,streaks,sessions'), api(`/api/calendar?year=${state.year}`)]);
+  const [o, cal] = await Promise.all([stats(r, 'habits,heatmap,streaks,sessions'), pageApi(`/api/calendar?year=${state.year}`)]);
   const h = o.habits,
     byHour = Array(24).fill(0),
     byDow = o.heatmap.map((row) => row.reduce((a, b) => a + b, 0));
@@ -592,7 +617,7 @@ async function viewHabits() {
 
 async function viewDiscover() {
   const r = range();
-  const [o, d] = await Promise.all([stats(r, 'newArtists,obsessions'), api('/api/discovery')]);
+  const [o, d] = await Promise.all([stats(r, 'newArtists,obsessions'), pageApi('/api/discovery')]);
   const months = d.perMonth.slice(-24);
   const milestones = [
     ...d.milestones
@@ -617,7 +642,7 @@ async function viewDiscover() {
       <section class="panel s4"><header><h2>${t('dis.milestones')}</h2><small>${t('dis.allTime')}</small></header><div class="facts">${milestones || `<p class="empty">${t('dis.noMilestones')}</p>`}</div></section>
       <section class="panel s6"><header><h2>${t('dis.newIn', { period: esc(inline(rangeLabel())) })}</h2><small>${t('firstTimeArtists', { n: o.newArtists.count })}</small></header>${rankList(o.newArtists.top, 'artist', { limit: 8, sub: (a) => t('dis.playsShort', { n: num(a.plays) }) })}</section>
       <section class="panel s6"><header><h2>${t('dis.obsessions')}</h2><small>${t('dis.obsessionsSub')}</small></header>
-        ${o.obsessions.length ? `<ol class="rank">${o.obsessions.map((x, i) => `<li><a class="row" href="${trackHref(x.track, x.artist)}"><span class="n">${i + 1}</span>${cover(x.image, x.track)}<span class="t"><b>${esc(x.track)}</b><span>${esc(x.artist)}</span></span><span class="v"><b>${t('days', { n: x.len })}</b>${esc(fmtDate(`${x.start}T12:00:00`, { day: 'numeric', month: 'short' }))}</span></a></li>`).join('')}</ol>` : `<p class="empty">${t('dis.noObsessions')}</p>`}</section>
+        ${o.obsessions.length ? `<ol class="rank">${o.obsessions.map((x, i) => `<li><a class="row" href="${trackHref(x.track, x.artist)}"><span class="n">${i + 1}</span>${cover(x.image, x.track)}<span class="t"><b>${esc(songName(x.track))}</b><span>${esc(x.artist)}</span></span><span class="v"><b>${t('days', { n: x.len })}</b>${esc(fmtDate(`${x.start}T12:00:00`, { day: 'numeric', month: 'short' }))}</span></a></li>`).join('')}</ol>` : `<p class="empty">${t('dis.noObsessions')}</p>`}</section>
       <section class="panel s6"><header><h2>${t('dis.forgotten')}</h2><small>${t('dis.forgottenSub')}</small></header>
         ${
           d.forgotten.length
@@ -625,7 +650,7 @@ async function viewDiscover() {
                 .slice(0, 8)
                 .map(
                   (x, i) =>
-                    `<li><a class="row" href="${trackHref(x.name, x.artist)}"><span class="n">${i + 1}</span>${cover(x.image, x.name)}<span class="t"><b>${esc(x.name)}</b><span>${esc(x.artist)}</span></span><span class="v"><b>${t('times', { n: x.plays })}</b>${t('dis.lastPlayed', { date: esc(fmtDate(x.last, { month: 'short', year: 'numeric' })) })}</span></a></li>`,
+                    `<li><a class="row" href="${trackHref(x.name, x.artist)}"><span class="n">${i + 1}</span>${cover(x.image, x.name)}<span class="t"><b>${esc(songName(x.name))}</b><span>${esc(x.artist)}</span></span><span class="v"><b>${t('times', { n: x.plays })}</b>${t('dis.lastPlayed', { date: esc(fmtDate(x.last, { month: 'short', year: 'numeric' })) })}</span></a></li>`,
                 )
                 .join('')}</ol>`
             : `<p class="empty">${t('dis.noForgotten')}</p>`
@@ -653,22 +678,86 @@ async function viewDiscover() {
     });
 }
 
+// The genres of an artist and, with the pencil, a small editor: what the user writes is never replaced.
+function genreChips(a) {
+  const box = $('#genres', app);
+  const draw = () => {
+    box.className = 'chips';
+    box.innerHTML = `${a.genres
+      .slice(0, 5)
+      .map((g) => `<span class="chip">${esc(genreName(g))}</span>`)
+      .join('')}<button class="chip edit" type="button">${t(a.genres.length ? 'gen.edit' : 'gen.add')}</button>`;
+    $('button', box).onclick = open;
+  };
+  async function save(genres) {
+    try {
+      const r = await api('/api/genres', { method: 'POST', body: JSON.stringify({ name: a.name, genres }) });
+      if (r.genres) a.genres = r.genres;
+      a.genresManual = !!r.genres;
+      toast(t(r.genres ? 'gen.saved' : 'gen.auto'));
+      draw();
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+  async function open() {
+    let list = a.genres.slice(0, 5);
+    const known = await api('/api/genres').catch(() => []);
+    box.className = 'genre-edit';
+    box.innerHTML = `<div class="chips"></div><form><input type="text" list="genre-list" maxlength="40" autocomplete="off" placeholder="${t('gen.write')}" aria-label="${t('gen.write')}">
+      <datalist id="genre-list">${known.map((g) => `<option value="${esc(g)}">`).join('')}</datalist>
+      <button class="btn" type="submit">${t('gen.put')}</button></form>
+      <div class="row"><button class="btn primary" data-do="save">${t('gen.save')}</button><button class="btn" data-do="cancel">${t('gen.cancel')}</button>${a.genresManual ? `<button class="btn" data-do="auto">${t('gen.backAuto')}</button>` : ''}</div>`;
+    const input = $('input', box);
+    const chips = () => {
+      $('.chips', box).innerHTML = list
+        .map(
+          (g, i) =>
+            `<button class="chip" type="button" data-i="${i}" aria-label="${esc(t('gen.remove', { g: genreName(g) }))}">${esc(genreName(g))}<span aria-hidden="true">×</span></button>`,
+        )
+        .join('');
+      input.disabled = list.length >= 5;
+    };
+    const put = () => {
+      const g = input.value.trim().toLowerCase();
+      if (g && !list.includes(g) && list.length < 5) list.push(g);
+      input.value = '';
+      chips();
+    };
+    chips();
+    input.focus();
+    $('form', box).onsubmit = (e) => {
+      e.preventDefault();
+      put();
+    };
+    $('.chips', box).onclick = (e) => {
+      const b = e.target.closest('[data-i]');
+      if (!b) return;
+      list = list.filter((_, i) => i !== Number(b.dataset.i));
+      chips();
+      input.focus();
+    };
+    box.onkeydown = (e) => e.key === 'Escape' && draw();
+    $('[data-do="save"]', box).onclick = () => {
+      put(); // what was being written counts too
+      save(list);
+    };
+    $('[data-do="cancel"]', box).onclick = draw;
+    const auto = $('[data-do="auto"]', box);
+    if (auto) auto.onclick = () => save(null);
+  }
+  draw();
+}
+
 async function viewArtist(name) {
-  const a = await api(`/api/artist?name=${encodeURIComponent(name)}`);
+  const a = await pageApi(`/api/artist?name=${encodeURIComponent(name)}`);
   const lastDays = Math.round((Date.now() - a.last) / DAY);
   app.innerHTML = `<div class="${pageClass}">
     <div class="hero-card">${cover(a.image, a.name, true)}<div>
       <div class="crumb"><a href="#/top" data-tab="artists">${t('art.crumb')}</a></div>
       <h1>${esc(a.name)}</h1>
       <p>${t('art.rank', { rank: num(a.rank), of: num(a.of) })}</p>
-      ${
-        a.genres.length
-          ? `<div class="chips">${a.genres
-              .slice(0, 5)
-              .map((g) => `<span class="chip">${esc(genreName(g))}</span>`)
-              .join('')}</div>`
-          : ''
-      }
+      <div class="chips" id="genres"></div>
     </div></div>
     <section class="kpis">
       <div class="kpi"><div class="label">${t('kpi.time')}</div><div class="value hero">${dur(a.ms, true)}</div><div class="delta">${exact(a.ms)}</div></div>
@@ -692,10 +781,11 @@ async function viewArtist(name) {
   );
   mountChart('#ch-m', a.monthly, 'month');
   hourBars($('#ch-h', app), a.hours);
+  genreChips(a);
 }
 
 async function viewTrack(artist, name) {
-  const tr = await api(`/api/track?name=${encodeURIComponent(name)}&artist=${encodeURIComponent(artist)}`);
+  const tr = await pageApi(`/api/track?name=${encodeURIComponent(name)}&artist=${encodeURIComponent(artist)}`);
   app.innerHTML = `<div class="${pageClass}">
     <div class="hero-card">${cover(tr.image, tr.name)}<div>
       <div class="crumb"><a href="${artistHref(tr.artist)}">${esc(tr.artist)}</a>${tr.album ? ` · ${esc(tr.album)}` : ''}</div>
@@ -736,7 +826,7 @@ function logDetail(l) {
 }
 
 async function viewSettings() {
-  const [s, cfg, info] = await Promise.all([api('/api/status'), api('/api/settings'), window.sonar?.appInfo?.() ?? null]);
+  const [s, cfg, info] = await Promise.all([pageApi('/api/status'), pageApi('/api/settings'), window.sonar?.appInfo?.() ?? null]);
   state.settings = cfg;
   const nudgeMsg = !s.nudgeConfigured
     ? t('set.nudgeOff')
@@ -758,7 +848,7 @@ async function viewSettings() {
       </section>
       <section class="panel s5"><header><h2>${t('set.live')}</h2></header>
         <div class="conn"><div><b><span class="dot ${s.pcActive ? 'ok' : ''}"></span>${t('set.pc')}</b>
-          <p>${!s.pcActive ? t('set.pcOff') : s.nowPlaying ? `${s.nowPlaying.playing ? t('set.playing') : t('set.paused')}: ${esc(s.nowPlaying.title)} · ${esc(s.nowPlaying.artist)}` : t('set.pcIdle')}<br>
+          <p>${!s.pcActive ? t('set.pcOff') : s.nowPlaying ? `${s.nowPlaying.playing ? t('set.playing') : t('set.paused')}: ${esc(songName(s.nowPlaying.title))} · ${esc(s.nowPlaying.artist)}` : t('set.pcIdle')}<br>
           <span class="note">${t('set.pcNote')}</span></p></div></div>
         <div class="conn"><div><b><span class="dot ${s.listenbrainzUser ? 'ok' : ''}"></span>${t('set.lb')}</b>
           <p>${s.listenbrainzUser ? t('set.lbOn', { user: esc(s.listenbrainzUser) }) : t('set.lbOff')}</p></div>
@@ -813,7 +903,11 @@ async function viewSettings() {
     const f = new FormData(e.target),
       patch = { listenbrainzUser: f.get('listenbrainzUser'), lastfmUser: f.get('lastfmUser') };
     if (f.get('listenbrainzCookie')) patch.listenbrainzCookie = f.get('listenbrainzCookie');
-    await api('/api/settings', { method: 'POST', body: JSON.stringify(patch) });
+    try {
+      await api('/api/settings', { method: 'POST', body: JSON.stringify(patch) });
+    } catch (err) {
+      return toast(err.message); // the form stays as it was
+    }
     toast(t('set.savedOk'));
     render();
     refreshSidebar();
@@ -832,6 +926,7 @@ async function viewSettings() {
   $('#backup').onclick = async () => {
     const r = await window.sonar?.backup();
     if (r?.saved) toast(t('set.backupDone'));
+    else if (r?.error) toast(r.error);
   };
   $('#folder').onclick = () => window.sonar?.openDataFolder();
 
@@ -884,7 +979,7 @@ function playRow(p) {
   const v = via(p);
   return `<li><a class="row" href="${trackHref(p.track, p.artist)}">
     <span class="time">${esc(fmtTime(p.ts))}</span>${cover(p.image, p.track)}
-    <span class="t"><b>${esc(p.track)}</b><span>${esc(p.artist)}</span></span>
+    <span class="t"><b>${esc(songName(p.track))}</b><span>${esc(p.artist)}</span></span>
     <span class="v">${mmss(p.ms)}${p.skipped ? ` · <span class="skip">${t('rec.skipped')}</span>` : ''}</span>
     <span class="via via-${v}" ${v === 'lb' || v === 'away' ? `title="${esc(t(`rec.viaHint.${v}`))}"` : ''}>${t(`rec.via.${v}`)}</span></a></li>`;
 }
@@ -962,7 +1057,14 @@ async function viewHistory() {
       if (!end.isConnected) return observer.disconnect();
       if (!entry.isIntersecting) return;
       observer.unobserve(end);
-      const next = await load(DAYS_STEP, days.at(-1).day);
+      let next;
+      try {
+        next = await load(DAYS_STEP, days.at(-1).day);
+      } catch {
+        // another try in a moment, if the end is still in view
+        setTimeout(() => end.isConnected && observer.observe(end), 3000);
+        return;
+      }
       if (!end.isConnected) return;
       days.push(...next);
       historyState.days = days.length;
@@ -1007,14 +1109,15 @@ function slideMarks(before) {
   });
 }
 async function render() {
+  const mine = ++turn;
   const inPlace = !!$('.page', app);
   const before = inPlace ? marks() : [];
   pageClass = inPlace ? 'page' : 'page enter';
   const [, view = 'overview', ...args] = location.hash.split('/');
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', a.dataset.nav === view));
-  if (!state.bounds) state.bounds = (await api('/api/status')).bounds;
   if (!app.innerHTML) skeleton();
   try {
+    state.bounds ??= (await pageApi('/api/status')).bounds;
     if (view === 'artist') await viewArtist(decodeURIComponent(args[0]));
     else if (view === 'track') await viewTrack(decodeURIComponent(args[0]), decodeURIComponent(args.slice(1).join('/')));
     else if (!state.bounds.n && view !== 'settings') location.hash = '#/settings';
@@ -1022,7 +1125,7 @@ async function render() {
     fitFigures();
     if (inPlace) slideMarks(before);
   } catch (e) {
-    failed(e);
+    if (e !== STALE && mine === turn) failed(e);
   }
 }
 // Redraws the open section in place, keeping the scroll position. Skipped while the user
@@ -1032,8 +1135,8 @@ let drawn = '';
 async function quietRefresh() {
   const picker = $('#picker', app);
   const busy = document.activeElement?.matches('input, textarea, select') || (picker && !picker.hidden);
-  // The Wrapped story is never interrupted.
-  if (busy || refreshing || document.hidden || $('.wr', app)) return;
+  // Neither the Wrapped story nor the genre editor are interrupted.
+  if (busy || refreshing || document.hidden || $('.wr, .genre-edit', app)) return;
   refreshing = true;
   try {
     // Nothing was written since the last time: the statistics are the same, so there is nothing to redraw.
@@ -1083,13 +1186,14 @@ sInput.oninput = () => {
     return;
   }
   searchT = setTimeout(async () => {
-    const r = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    const r = await api(`/api/search?q=${encodeURIComponent(q)}`).catch(() => null);
+    if (!r || sInput.value.trim() !== q) return; // the user has kept typing
     sBox.innerHTML =
       (r.artists.length
         ? `<h4>${t('search.artists')}</h4>${r.artists.map((a) => `<a href="${artistHref(a.name)}"><span>${esc(a.name)}</span><small>${dur(a.ms, true)}</small></a>`).join('')}`
         : '') +
         (r.tracks.length
-          ? `<h4>${t('search.tracks')}</h4>${r.tracks.map((x) => `<a href="${trackHref(x.name, x.artist)}"><span>${esc(x.name)} <small>${esc(x.artist)}</small></span><small>${dur(x.ms, true)}</small></a>`).join('')}`
+          ? `<h4>${t('search.tracks')}</h4>${r.tracks.map((x) => `<a href="${trackHref(x.name, x.artist)}"><span>${esc(songName(x.name))} <small>${esc(x.artist)}</small></span><small>${dur(x.ms, true)}</small></a>`).join('')}`
           : '') || `<p class="empty">${t('search.none')}</p>`;
     sBox.hidden = false;
   }, 180);
@@ -1129,7 +1233,7 @@ async function refreshSidebar() {
       `<div><span class="dot ${live || (ago != null && ago <= 35) ? 'ok' : ''}"></span><b>${t('plays', { n: s.bounds.n })}</b></div>
       ${
         s.nowPlaying?.playing
-          ? `<span class="np">${t('sidebar.playing', { title: esc(s.nowPlaying.title) })}</span>`
+          ? `<span class="np">${t('sidebar.playing', { title: esc(songName(s.nowPlaying.title)) })}</span>`
           : live
             ? `${t('sidebar.live')}${s.lastSync ? ` · ${fmtTime(s.lastSync)}` : ''}`
             : s.bounds.last

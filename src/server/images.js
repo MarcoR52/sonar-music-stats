@@ -4,33 +4,71 @@
 //  - Artists → Spotify oEmbed when their id is known, otherwise Deezer's public search (exact name match only).
 // Works in small batches, most-played first. Anything not found is retried after 30 days.
 const { db, learnCredits } = require('./db');
+const { request } = require('./net');
+const { withoutEdition } = require('./titles');
 
 if (!db.prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name='credits_fetched'").get())
   db.exec('ALTER TABLE tracks ADD COLUMN credits_fetched INTEGER');
 
 const RETRY = 30 * 86400000;
+// What is being listened to these days and has no picture yet (a new release, for example) is looked up more often.
+const SOON = 2 * 86400000;
+const LATELY = 14 * 86400000;
+const region = new Intl.Locale(Intl.DateTimeFormat().resolvedOptions().locale).region;
+const STORES = [...new Set([region, 'US'].filter(Boolean))];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const norm = (s) =>
   String(s || '')
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 const firstArtist = (a) =>
   String(a)
     .split(/,|&| feat\.? | ft\.? | x /i)[0]
     .trim();
 
+// null = "it is not there". When the service is busy or there is no connection it throws, and the search is left for the
+// next pass instead of for next month.
 async function getJSON(url) {
-  const r = await fetch(url, { headers: { 'User-Agent': 'Sonar/1.0 (estadisticas personales)' } });
-  if (r.status === 429) {
-    await sleep(5000);
-    return null;
-  }
+  const r = await request(url, { headers: { 'User-Agent': 'Sonar/1.0 (estadisticas personales)' } });
+  if (r.status === 429 || r.status >= 500) throw new Error(`${new URL(url).hostname} answered ${r.status}`);
   if (!r.ok) return null;
   const j = await r.json();
+  if (j?.error?.code === 4) throw new Error('Deezer is busy');
   return j?.error ? null : j;
+}
+const GIVE_UP = 4; // failures in a row: there is no connection
+
+// The title as other services may have it: whole, without the edition, the brackets, the "feat." or the last " - …".
+function titlesOf(track) {
+  const plain = String(track).replace(/[’‘]/g, "'");
+  const base = withoutEdition(plain);
+  const open = base.replace(/\s*[([].*?[)\]]\s*/g, ' ').trim();
+  const solo = open.replace(/\s+(feat|ft|with)\.?\s.*$/i, '');
+  return [...new Set([open, solo, solo.replace(/\s+-\s+.*$/, ''), base, plain].map((t) => t.trim()).filter(Boolean))];
+}
+// A result only counts when it is the same artist and its title begins like the one looked for.
+async function searchCover(track, artist) {
+  const titles = titlesOf(track);
+  const shortest = norm(titles.reduce((a, b) => (b.length < a.length ? b : a)));
+  const good = (title, who) =>
+    (norm(title) === shortest || norm(title).startsWith(`${shortest} `)) && ` ${norm(who)} `.includes(` ${norm(artist)} `);
+  for (const title of titles) {
+    const q = encodeURIComponent(`artist:"${artist}" track:"${title}"`);
+    const hit = (await getJSON(`https://api.deezer.com/search/track?limit=10&q=${q}`))?.data?.find((x) => good(x.title, x.artist.name));
+    if (hit?.album?.cover_medium) return hit.album.cover_medium;
+    await sleep(120);
+  }
+  for (const country of STORES) {
+    const q = encodeURIComponent(`${artist} ${titles[1] || titles[0]}`);
+    const j = await getJSON(`https://itunes.apple.com/search?entity=song&country=${country}&limit=10&term=${q}`);
+    const hit = j?.results?.find((x) => x.artworkUrl100 && good(x.trackName, x.artistName));
+    if (hit) return hit.artworkUrl100.replace('100x100', '600x600');
+    await sleep(400);
+  }
+  return null;
 }
 
 async function trackImage({ tkey, track, artist, uri }) {
@@ -39,13 +77,8 @@ async function trackImage({ tkey, track, artist, uri }) {
     const j = await getJSON(`https://open.spotify.com/oembed?url=${encodeURIComponent(`https://open.spotify.com/track/${id}`)}`);
     if (j?.thumbnail_url) return j.thumbnail_url;
   }
-  const clean = String(track)
-    .replace(/[’‘]/g, "'")
-    .replace(/\s*[([].*?[)\]]\s*/g, ' ')
-    .trim();
-  const q = `artist:"${firstArtist(artist)}" track:"${clean}"`;
-  const j = await getJSON(`https://api.deezer.com/search/track?limit=1&q=${encodeURIComponent(q)}`);
-  if (j?.data?.[0]?.album?.cover_medium) return j.data[0].album.cover_medium;
+  const found = await searchCover(track, firstArtist(artist));
+  if (found) return found;
   // Last resort: the cover of another song from the same album and artist.
   return (
     db
@@ -78,7 +111,7 @@ async function fixDuration({ tkey, track, artist }) {
   const known = db.prepare('SELECT duration FROM tracks WHERE tkey = ?').get(tkey)?.duration;
   let dur = known;
   if (!dur) {
-    const clean = String(track)
+    const clean = withoutEdition(track)
       .replace(/[’‘]/g, "'")
       .replace(/\s*[([].*?[)\]]\s*/g, ' ')
       .trim();
@@ -117,14 +150,24 @@ async function enrich({ tracks = 150, artists = 60 } = {}) {
       .prepare(
         `SELECT p.tkey, max(p.track) track, max(p.artist) artist, max(p.uri) uri
       FROM plays p LEFT JOIN tracks x ON x.tkey = p.tkey
-      WHERE p.source <> 'sample' AND (x.tkey IS NULL OR (x.image IS NULL AND x.fetched < ?) OR p.est = 1)
-      GROUP BY p.tkey ORDER BY sum(p.ms) DESC LIMIT ?`,
+      WHERE p.source <> 'sample' AND (x.tkey IS NULL OR (x.image IS NULL AND x.fetched < iif(p.ts > ?1, ?2, ?3)) OR p.est = 1
+        OR (x.image IS NULL AND x.uri IS NULL AND p.uri IS NOT NULL)) -- its Spotify id has arrived: the exact cover is there
+      GROUP BY p.tkey ORDER BY sum(p.ms) DESC LIMIT ?4`,
       )
-      .all(now - RETRY, tracks);
+      .all(now - LATELY, now - SOON, now - RETRY, tracks);
     const upTrack = db.prepare(`INSERT INTO tracks(tkey, uri, image, fetched) VALUES (?,?,?,?)
       ON CONFLICT(tkey) DO UPDATE SET uri = coalesce(excluded.uri, tracks.uri), image = excluded.image, fetched = excluded.fetched`);
+    let failed = 0;
     for (const row of pendingTracks) {
-      const img = await trackImage(row).catch(() => null);
+      let img;
+      try {
+        img = await trackImage(row);
+        failed = 0;
+      } catch {
+        if (++failed >= GIVE_UP) return { offline: true };
+        await sleep(3000);
+        continue;
+      }
       upTrack.run(row.tkey, row.uri, img, Date.now());
       await fixDuration(row).catch(() => {});
       if (img) t++;
@@ -145,14 +188,23 @@ async function enrich({ tracks = 150, artists = 60 } = {}) {
     const pendingArtists = db
       .prepare(
         `SELECT p.akey, max(p.artist) name, max(x.spotify_id) sid FROM aplays p LEFT JOIN artists x ON x.akey = p.akey
-      WHERE p.source <> 'sample' AND (x.akey IS NULL OR (x.image IS NULL AND coalesce(x.fetched, 0) < ?))
-      GROUP BY p.akey ORDER BY sum(p.ms) DESC LIMIT ?`,
+      WHERE p.source <> 'sample' AND (x.akey IS NULL OR (x.image IS NULL AND coalesce(x.fetched, 0) < iif(p.ts > ?1, ?2, ?3)))
+      GROUP BY p.akey ORDER BY sum(p.ms) DESC LIMIT ?4`,
       )
-      .all(now - RETRY, artists);
+      .all(now - LATELY, now - SOON, now - RETRY, artists);
     const upArtist = db.prepare(`INSERT INTO artists(akey, name, image, fetched) VALUES (?,?,?,?)
       ON CONFLICT(akey) DO UPDATE SET image = excluded.image, fetched = excluded.fetched`);
+    failed = 0;
     for (const row of pendingArtists) {
-      const img = await artistImage(row.name, row.sid).catch(() => null);
+      let img;
+      try {
+        img = await artistImage(row.name, row.sid);
+        failed = 0;
+      } catch {
+        if (++failed >= GIVE_UP) return { offline: true };
+        await sleep(3000);
+        continue;
+      }
       upArtist.run(row.akey, row.name, img, Date.now());
       if (img) a++;
       await sleep(150);
@@ -163,4 +215,4 @@ async function enrich({ tracks = 150, artists = 60 } = {}) {
   }
 }
 
-module.exports = { enrich };
+module.exports = { enrich, searchCover, titlesOf };

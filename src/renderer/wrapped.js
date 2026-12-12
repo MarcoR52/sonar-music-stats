@@ -357,7 +357,7 @@ async function viewWrapped() {
   const whole = state.wrapped === 'all';
   const now = Date.now() + 1;
   const from = whole ? state.bounds.first : now - 365 * DAY;
-  const d = await api(`/api/wrapped?from=${from}&to=${now}`);
+  const d = await pageApi(`/api/wrapped?from=${from}&to=${now}`);
   const label = `${fmtDate(Math.max(from, state.bounds.first))} – ${fmtDate(now)}`;
   const mode = (k, on) => `<button data-wr="${k}" class="${on ? 'on' : ''}" aria-pressed="${on}">${t(`wr.mode.${k}`)}</button>`;
   const modes = `<div class="controls period"><div class="seg" role="group" aria-label="${t('period.label')}">${mode('year', !whole)}${mode('all', whole)}</div></div>`;

@@ -99,7 +99,8 @@ ListenBrainz API ───────┘
   source are a real repeat and both count. Collaborations count for every credited artist.
 - **Artwork:** covers come from Spotify's public oEmbed endpoint, using the track ids in your data. Artist photos and
   missing covers come from Deezer's public search.
-- **Genres:** from [MusicBrainz](https://musicbrainz.org), or iTunes' public search when it has none. No API keys are needed.
+- **Genres:** from [MusicBrainz](https://musicbrainz.org), then Wikidata, then iTunes and Deezer. You can correct
+  them in each artist's page. No API keys are needed.
 
 ## Development
 
@@ -131,7 +132,7 @@ Your listening history never leaves your PC. Sonar only connects to:
 
 - **ListenBrainz**, to read your public listening history (only if you add your user).
 - **Spotify's oEmbed endpoint** and **Deezer's search**, to fetch artwork and who sings in each song.
-- **MusicBrainz** and **iTunes' search**, to find the genres of your artists. Deezer and iTunes also give the release year
+- **MusicBrainz**, **Wikidata** and **iTunes' search**, to find the genres of your artists. Deezer and iTunes also give the release year
   of your songs, for the musical age.
 - **GitHub**, to check for updates.
 

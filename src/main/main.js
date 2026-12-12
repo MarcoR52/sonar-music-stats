@@ -1,6 +1,20 @@
 // Sonar — desktop app (Electron main process).
 // The interface and the data are served through a private `sonar://` protocol: no network port is ever opened.
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, net, protocol, screen, shell, nativeImage } = require('electron');
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  dialog,
+  ipcMain,
+  net,
+  protocol,
+  safeStorage,
+  screen,
+  session,
+  shell,
+  nativeImage,
+} = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
@@ -9,7 +23,8 @@ const ICON = path.join(__dirname, '..', '..', 'build', 'icon.ico');
 const startHidden = process.argv.includes('--hidden');
 
 // A custom data folder (tests, screenshots) also isolates Electron's own files from the installed app.
-if (process.env.SONAR_DATA_DIR) app.setPath('userData', process.env.SONAR_DATA_DIR);
+const isolated = !!process.env.SONAR_DATA_DIR;
+if (isolated) app.setPath('userData', process.env.SONAR_DATA_DIR);
 if (!process.env.SONAR_SCREENSHOTS && !app.requestSingleInstanceLock()) app.quit();
 // A window covered by others stops painting: the screenshots would repeat the previous section.
 if (process.env.SONAR_SCREENSHOTS) app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
@@ -41,15 +56,22 @@ function serve(request) {
   if (url.pathname === '/art') {
     const art = url.searchParams.get('u') || '';
     if (!api.knownArt(art)) return new Response('Not found', { status: 404 });
-    if (!url.searchParams.has('big')) return net.fetch(art);
-    return net
-      .fetch(api.bigArt(art))
-      .then((r) => (r.ok ? r : net.fetch(art)))
-      .catch(() => net.fetch(art));
+    const load = (u) => net.fetch(u, { signal: AbortSignal.timeout(20000) });
+    const big = url.searchParams.has('big')
+      ? load(api.bigArt(art)).then(
+          (r) => (r.ok ? r : load(art)),
+          () => load(art),
+        )
+      : load(art);
+    // only pictures: nothing else may come in as if it were a file of Sonar
+    return big.then(
+      (r) => (/^image\/(?!svg)/.test(r.headers.get('content-type') || '') ? r : new Response('Not a picture', { status: 415 })),
+      () => new Response('Not available', { status: 502 }),
+    );
   }
   const rel = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
   const file = path.normalize(path.join(RENDERER, rel));
-  if (!file.startsWith(RENDERER)) return new Response('Not found', { status: 404 });
+  if (!file.startsWith(RENDERER + path.sep)) return new Response('Not found', { status: 404 });
   return net.fetch(pathToFileURL(file).toString());
 }
 
@@ -121,7 +143,7 @@ function createTray() {
 }
 
 function applyLaunchAtLogin() {
-  if (!app.isPackaged) return;
+  if (!app.isPackaged || isolated) return;
   app.setLoginItemSettings({ openAtLogin: settings.get('launchAtLogin') === '1', args: ['--hidden'] });
 }
 
@@ -132,8 +154,12 @@ ipcMain.handle('backup', async () => {
     filters: [{ name: 'Sonar backup', extensions: ['db'] }],
   });
   if (canceled || !filePath) return { saved: false };
-  api.backupTo(filePath);
-  return { saved: true, filePath };
+  try {
+    api.backupTo(filePath);
+    return { saved: true, filePath };
+  } catch (e) {
+    return { saved: false, error: e.message };
+  }
 });
 ipcMain.handle('set-launch-at-login', (e, on) => {
   settings.set('launchAtLogin', on ? '1' : '0');
@@ -184,13 +210,19 @@ app.on('window-all-closed', (e) => e.preventDefault());
 app.whenReady().then(() => {
   app.setAppUserModelId('io.github.marcor52.sonar');
   protocol.handle('sonar', serve);
+  // Sonar only needs to copy an image and fill the screen: camera, microphone, location and the rest are refused.
+  const allowed = new Set(['clipboard-sanitized-write', 'fullscreen']);
+  session.defaultSession.setPermissionRequestHandler((wc, permission, done) => done(allowed.has(permission)));
+  session.defaultSession.setPermissionCheckHandler((wc, permission) => allowed.has(permission));
+  if (safeStorage.isEncryptionAvailable())
+    settings.useVault({ encrypt: (s) => safeStorage.encryptString(s), decrypt: (b) => safeStorage.decryptString(b) });
   createWindow();
   createTray();
   applyLaunchAtLogin();
   // Development: `npm run screenshots` captures every section into docs/screenshots and quits.
   if (process.env.SONAR_SCREENSHOTS) return captureScreenshots(process.env.SONAR_SCREENSHOTS);
   api.startBackground();
-  if (app.isPackaged) {
+  if (app.isPackaged && !isolated) {
     const { autoUpdater } = require('electron-updater');
     autoUpdater.checkForUpdatesAndNotify().catch(() => {});
     setInterval(() => autoUpdater.checkForUpdatesAndNotify().catch(() => {}), 6 * 3600000);

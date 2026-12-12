@@ -95,9 +95,17 @@ function onState(s) {
   cur.dur = p.dur || cur.dur;
 }
 
+// By its full path: a program called the same in another folder must never run in its place.
+const POWERSHELL = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+let ps = null;
+process.on('exit', () => {
+  finish('shutdown');
+  ps?.kill();
+});
+
 function start() {
   if (process.platform !== 'win32') return;
-  const ps = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-ParentPid', String(process.pid)], {
+  ps = spawn(POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', SCRIPT, '-ParentPid', String(process.pid)], {
     windowsHide: true,
   });
   active = true;
@@ -109,16 +117,18 @@ function start() {
     }
   });
   ps.stderr.on('data', () => {});
-  ps.on('exit', (code) => {
+  // It closed, or Windows did not let it start: another try in a while. Only one of the two counts.
+  let over = false;
+  const again = (code, wait) => {
+    if (over) return;
+    over = true;
     active = false;
     finish('stopped');
     log('pc', 0, `pc-restart:${code}`);
-    setTimeout(start, 10000);
-  });
-  process.on('exit', () => {
-    finish('shutdown');
-    ps.kill();
-  });
+    setTimeout(start, wait);
+  };
+  ps.on('exit', (code) => again(code, 10000));
+  ps.on('error', (e) => again(e.code || 'error', 5 * 60000));
 }
 
 const setOnSaved = (fn) => {

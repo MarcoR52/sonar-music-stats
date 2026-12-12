@@ -59,6 +59,9 @@ CREATE TABLE IF NOT EXISTS sync_log (
 // Exact origin of each play (export, lb-spotify, lb-lastfm, pc…): tells duplicates apart from real repeats
 if (!db.prepare("SELECT 1 FROM pragma_table_info('plays') WHERE name='origin'").get()) db.exec('ALTER TABLE plays ADD COLUMN origin TEXT');
 
+// The genres corrected by the user are never replaced.
+if (!db.prepare("SELECT 1 FROM pragma_table_info('artists') WHERE name='genres_manual'").get())
+  db.exec('ALTER TABLE artists ADD COLUMN genres_manual INTEGER NOT NULL DEFAULT 0');
 // Release year of each song (see years.js)
 if (!db.prepare("SELECT 1 FROM pragma_table_info('tracks') WHERE name='year'").get())
   db.exec('ALTER TABLE tracks ADD COLUMN year INTEGER; ALTER TABLE tracks ADD COLUMN year_fetched INTEGER');
@@ -83,28 +86,31 @@ const cleanText = (s) =>
   String(s)
     .replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
     .trim();
+// What identifies a name, however each service writes it: no case, accents, curly quotes, odd dashes or double spaces.
+// The ñ stays, because it is another letter, and so do the marks of other alphabets.
 const keyText = (s) =>
   cleanText(s)
-    .replace(/[\u2018\u2019]/g, "'")
-    .toLowerCase();
+    .replace(/[\u2018\u2019\u02bc\u0060\u00b4]/g, "'")
+    .replace(/[\u201c\u201d\u00ab\u00bb]/g, '"')
+    .replace(/[\u2010-\u2015\u2212]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/([a-z])(\p{M}+)/gu, (all, letter, marks) => (letter === 'n' && marks[0] === '\u0303' ? all : letter))
+    .normalize('NFC');
 const akeyOf = (artist) => keyText(artist);
 const tkeyOf = (track, artist) => `${keyText(track)}|${akeyOf(artist)}`;
-for (const r of db.prepare('SELECT DISTINCT tkey, akey FROM plays').all()) {
-  const k = keyText(r.tkey);
-  const a = keyText(r.akey);
-  if (k !== r.tkey || a !== r.akey) db.prepare('UPDATE plays SET tkey = ?, akey = ? WHERE tkey = ?').run(k, a, r.tkey);
-}
-for (const r of db.prepare('SELECT DISTINCT akey FROM credits').all())
-  if (keyText(r.akey) !== r.akey) db.prepare('UPDATE credits SET akey = ? WHERE akey = ?').run(keyText(r.akey), r.akey);
-// Duplicate = the same song reported by another source less than one song length away (each service uses a
-// different time: start or end), or by the same source almost at the same moment. Two plays in a row from the
-// same source are a real repeat and both count.
+// The same play told twice by one source: both start together, or share a good part of their time (the basic Spotify
+// export rounds to the minute). Starting a song over a few seconds later is another play.
+const sameMoment = (ts, ms) => `(ts BETWEEN ${ts} - 60000 AND ${ts} + 60000
+    AND (abs(ts - ${ts}) <= 1000 OR min(ts + ms, ${ts} + ${ms}) - max(ts, ${ts}) > 0.3 * min(ms, ${ms})))`;
 // No play lasts a day: looking only one day around lets the (tkey, ts) index skip the rest of a song's plays.
 const findDup = db.prepare(`SELECT id, uri FROM plays WHERE tkey = ?1 AND ts BETWEEN ?3 - 86400000 AND ?3 + 86400000 AND (
-    (coalesce(origin, source) <> ?2 AND abs(ts - ?3) <= max(?5, ms + 90000)) OR ts BETWEEN ?3 - 60000 AND ?3 + 60000)
+    (coalesce(origin, source) <> ?2 AND abs(ts - ?3) <= max(?5, ms + 90000)) OR ${sameMoment('?3', '?4')})
   ORDER BY abs(ts - ?3) LIMIT 1`);
 const findOwn = db.prepare(`SELECT id, uri FROM plays WHERE tkey = ?1 AND source <> 'listenbrainz'
-  AND ts BETWEEN ?2 - 60000 AND ?2 + 60000 LIMIT 1`);
+  AND ${sameMoment('?2', '?3')} LIMIT 1`);
 const insertStmt = db.prepare(`INSERT INTO plays
   (ts,ms,track,artist,akey,tkey,album,uri,platform,country,reason_start,reason_end,shuffle,skipped,offline,source,est,origin)
   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
@@ -121,7 +127,10 @@ const upArtistId = db.prepare(`INSERT INTO artists(akey, name, spotify_id) VALUE
   WHERE artists.spotify_id IS NOT excluded.spotify_id`);
 
 // A song is identified by title + main artist, so "Pinky · Korashe" and "Pinky · Korashe, Kfé" are the same.
-const creditsOf = (p) => [...new Set((p.artists?.length ? p.artists : [p.artist]).map((n) => String(n).trim()).filter(Boolean))];
+const creditsOf = (p) => {
+  const names = (p.artists?.length ? p.artists : [p.artist]).map((n) => String(n).trim()).filter(Boolean);
+  return names.filter((n, i) => names.findIndex((o) => akeyOf(o) === akeyOf(n)) === i);
+};
 function saveCredits(id, names, ids = []) {
   names.forEach((n, i) => {
     insertCredit.run(id, akeyOf(n), n, i);
@@ -132,12 +141,52 @@ function saveCredits(id, names, ids = []) {
 // Some sources only name the main artist (Windows, Last.fm, the Spotify export). Once any source has told all the
 // artists of a song, they are remembered and used for every play of it, past and future.
 db.exec('CREATE TABLE IF NOT EXISTS song_credits (tkey TEXT PRIMARY KEY, artist TEXT NOT NULL, names TEXT NOT NULL)');
+
+// Keys written with older rules: the same artist or song may be split in two. They are joined, keeping what each knew.
+function joinKeys() {
+  const moved = (table, col) =>
+    db
+      .prepare(`SELECT DISTINCT ${col} k FROM ${table}`)
+      .all()
+      .map(({ k }) => [k, keyText(k)])
+      .filter(([a, b]) => a !== b);
+  const changes = { plays: moved('plays', 'tkey'), akeys: moved('plays', 'akey'), credits: moved('credits', 'akey') };
+  const tables = { artists: moved('artists', 'akey'), tracks: moved('tracks', 'tkey'), song_credits: moved('song_credits', 'tkey') };
+  if (![...Object.values(changes), ...Object.values(tables)].some((l) => l.length)) return;
+  tx(() => {
+    for (const [a, b] of changes.plays) db.prepare('UPDATE plays SET tkey = ? WHERE tkey = ?').run(b, a);
+    for (const [a, b] of changes.akeys) db.prepare('UPDATE plays SET akey = ? WHERE akey = ?').run(b, a);
+    for (const [a, b] of changes.credits) db.prepare('UPDATE credits SET akey = ? WHERE akey = ?').run(b, a);
+    db.exec('DELETE FROM credits WHERE rowid NOT IN (SELECT min(rowid) FROM credits GROUP BY play_id, akey)');
+    for (const [table, list] of Object.entries(tables)) {
+      const key = table === 'artists' ? 'akey' : 'tkey';
+      for (const [a, b] of list) {
+        const old = db.prepare(`SELECT * FROM ${table} WHERE ${key} = ?`).get(a);
+        const now = db.prepare(`SELECT * FROM ${table} WHERE ${key} = ?`).get(b);
+        if (!now) {
+          db.prepare(`UPDATE ${table} SET ${key} = ? WHERE ${key} = ?`).run(b, a);
+          continue;
+        }
+        // the genres written by the user and the longest list of artists win; otherwise, whatever is not empty
+        const wins = old.genres_manual > now.genres_manual || (old.names && JSON.parse(old.names).length > JSON.parse(now.names).length);
+        for (const c of Object.keys(old))
+          if (c !== key && old[c] != null && (wins || now[c] == null || now[c] === '[]'))
+            db.prepare(`UPDATE ${table} SET "${c}" = ? WHERE ${key} = ?`).run(old[c], b);
+        db.prepare(`DELETE FROM ${table} WHERE ${key} = ?`).run(a);
+      }
+    }
+  });
+}
+joinKeys();
 const getSong = db.prepare('SELECT artist, names FROM song_credits WHERE tkey = ?');
 const setSong = db.prepare(`INSERT INTO song_credits(tkey, artist, names) VALUES (?,?,?)
   ON CONFLICT(tkey) DO UPDATE SET artist = excluded.artist, names = excluded.names`);
 const poorer = db.prepare(`SELECT id FROM plays p WHERE tkey = ? AND (SELECT count(*) FROM credits c WHERE c.play_id = p.id) < ?`);
 const setArtist = db.prepare('UPDATE plays SET artist = ? WHERE id = ?');
-function learnCredits(tkey, names, artist = names.join(', ')) {
+// Some services send every artist in a list and only the main one as text: the text has to name them all.
+const creditText = (names, text) => (text && names.every((n) => keyText(text).includes(keyText(n))) ? text : names.join(', '));
+function learnCredits(tkey, names, text) {
+  const artist = creditText(names, text);
   const known = getSong.get(tkey);
   if (names.length < 2 || (known && JSON.parse(known.names).length >= names.length)) return false;
   setSong.run(tkey, artist, JSON.stringify(names));
@@ -153,7 +202,16 @@ function fullCredits(tkey, names, p) {
   learnCredits(tkey, names, p.artist);
   const known = getSong.get(tkey);
   const list = known ? JSON.parse(known.names) : names;
-  return list.length > names.length ? { names: list, artist: known.artist, ids: [] } : { names, artist: p.artist, ids: p.artistIds };
+  if (list.length > names.length) return { names: list, artist: known.artist, ids: [] };
+  // every play of a song shows the same text
+  const same = known && list.length === names.length && names.every((n) => list.some((o) => keyText(o) === keyText(n)));
+  return { names, artist: same ? known.artist : creditText(names, p.artist), ids: p.artistIds };
+}
+// Songs stored with an incomplete text, or with a different one in each play.
+for (const { tkey, artist, names } of db.prepare('SELECT * FROM song_credits').all()) {
+  const text = creditText(JSON.parse(names), artist);
+  if (text !== artist) db.prepare('UPDATE song_credits SET artist = ? WHERE tkey = ?').run(text, tkey);
+  db.prepare('UPDATE plays SET artist = ?1 WHERE tkey = ?2 AND artist <> ?1').run(text, tkey);
 }
 for (const r of db
   .prepare(
@@ -186,8 +244,8 @@ function insertPlay(p) {
   const dup = p.exact
     ? null
     : origin === 'pc'
-      ? findOwn.get(tkey, p.ts)
-      : findDup.get(tkey, origin, p.ts, null, Math.max(DUP_WINDOW, Math.round(p.ms || 0) + 90000));
+      ? findOwn.get(tkey, p.ts, Math.round(p.ms || 0))
+      : findDup.get(tkey, origin, p.ts, Math.round(p.ms || 0), Math.max(DUP_WINDOW, Math.round(p.ms || 0) + 90000));
   if (dup) {
     if (!dup.uri && p.uri) completePlay(dup.id, p);
     return false;
@@ -229,8 +287,49 @@ function tx(fn) {
   }
 }
 
+// A consistent copy of the whole history, without the ListenBrainz session: a copy may end up in other hands. It is
+// written apart and then put in place, so an existing file is replaced and a failure never leaves half a copy.
+function snapshot(file) {
+  const tmp = `${file}.tmp`;
+  fs.rmSync(tmp, { force: true });
+  try {
+    db.prepare('VACUUM INTO ?').run(tmp);
+    forgetSession(tmp);
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+function forgetSession(file) {
+  const copy = new DatabaseSync(file);
+  try {
+    copy.exec(`PRAGMA secure_delete = ON; DELETE FROM kv WHERE key = 'setting:listenbrainzCookie'`);
+  } finally {
+    copy.close();
+  }
+}
+
 function log(source, added, message) {
   db.prepare('INSERT INTO sync_log(at,source,added,message) VALUES(?,?,?,?)').run(Date.now(), source, added, message);
 }
 
-module.exports = { akeyOf, cleanText, completePlay, learnCredits, tkeyOf, db, DB_PATH, DATA_DIR, kvGet, kvSet, insertPlay, tx, log };
+module.exports = {
+  snapshot,
+  forgetSession,
+  akeyOf,
+  joinKeys,
+  keyText,
+  cleanText,
+  completePlay,
+  learnCredits,
+  tkeyOf,
+  db,
+  DB_PATH,
+  DATA_DIR,
+  kvGet,
+  kvSet,
+  insertPlay,
+  tx,
+  log,
+};

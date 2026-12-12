@@ -71,3 +71,28 @@ test('once all the artists of a song are known, every play of it credits them', 
   assert.deepEqual(credits(), [2, 2, 2]);
   assert.equal(db.prepare("SELECT count(*) n FROM plays WHERE artist = 'Korashe, Kfé'").get().n, 3);
 });
+
+test('starting a song over is another play, from the export and from this PC', () => {
+  const x = { track: 'Again', artist: 'A' };
+  assert.ok(insertPlay({ ...x, ts: T0, ms: 10000, source: 'export' }));
+  assert.ok(insertPlay({ ...x, ts: T0 + 20000, ms: 3 * MIN, source: 'export' })); // heard whole after a false start
+  assert.ok(!insertPlay({ ...x, ts: T0 + 20000, ms: 3 * MIN, source: 'export' })); // the same file again
+  assert.ok(!insertPlay({ ...x, ts: T0 + 60000, ms: 3 * MIN, source: 'export' })); // the basic export, rounded to the minute
+  const y = { track: 'Pc', artist: 'A', source: 'pc', origin: 'pc' };
+  assert.ok(insertPlay({ ...y, ts: T0, ms: 35000 }));
+  assert.ok(insertPlay({ ...y, ts: T0 + 36000, ms: 3 * MIN }));
+  assert.ok(!insertPlay({ ...y, ts: T0 + 37000, ms: 2 * MIN })); // Sonar restarted during the song
+});
+
+test('every play of a song shows the same artists, whatever text each source sends', () => {
+  const x = { track: 'Edge', artists: ['Yeah Yeah Yeahs', 'Perfume Genius'], ms: 4 * MIN, source: 'listenbrainz', exact: true };
+  insertPlay({ ...x, artist: 'Yeah Yeah Yeahs', ts: T0, origin: 'lb-lastfm' }); // the list is whole, the text is not
+  insertPlay({ ...x, artist: 'Yeah Yeah Yeahs, Perfume Genius', ts: T0 + 60 * MIN, origin: 'lb-spotify' });
+  insertPlay({ ...x, artist: 'Yeah Yeah Yeahs & Perfume Genius', ts: T0 + 120 * MIN, origin: 'lb-spotify' });
+  insertPlay({ track: 'Edge', artist: 'Yeah Yeah Yeahs', ts: T0 + 180 * MIN, ms: 4 * MIN, source: 'pc', origin: 'pc' });
+  const texts = db.prepare('SELECT DISTINCT artist a FROM plays').all();
+  assert.deepEqual(
+    texts.map((r) => r.a),
+    ['Yeah Yeah Yeahs, Perfume Genius'],
+  );
+});
