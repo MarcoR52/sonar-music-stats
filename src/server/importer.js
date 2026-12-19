@@ -42,10 +42,27 @@ function simplifyPlatform(p = '') {
   return p ? 'other' : null;
 }
 
+// A failure the screen can explain in the user's language.
+const fail = (code, message) => Object.assign(new Error(message), { code });
+const isHistory = (e) => e && typeof e === 'object' && ('ms_played' in e || 'msPlayed' in e);
+
+// The text of a file, read as a streaming history; anything else is refused with the reason.
+function parseExport(text) {
+  let entries;
+  try {
+    entries = JSON.parse(text);
+  } catch {
+    throw fail('notJson', 'This file is not JSON.');
+  }
+  if (!Array.isArray(entries) || !entries.some(isHistory)) throw fail('notSpotify', 'This file is not a Spotify streaming history.');
+  return entries;
+}
+
 function importExport(entries, fileName = 'export') {
-  if (!Array.isArray(entries)) throw new Error('This file is not a Spotify streaming history export.');
+  if (!Array.isArray(entries) || !entries.some(isHistory)) throw fail('notSpotify', 'This file is not a Spotify streaming history.');
   const rows = entries.map(normalize).filter(Boolean);
-  if (!rows.length) return { added: 0, skipped: entries.length };
+  // podcasts, audiobooks and videos have no song
+  if (!rows.length) throw fail('noSongs', 'This file has podcasts or videos, but no songs.');
   // Not Math.min(...rows): a big file has more rows than arguments a function can take.
   const min = rows.reduce((m, r) => Math.min(m, r.ts), Infinity),
     max = rows.reduce((m, r) => Math.max(m, r.ts), -Infinity);
@@ -57,7 +74,7 @@ function importExport(entries, fileName = 'export') {
     return n;
   });
   log('export', added, `import:${fileName}`);
-  return { added, skipped: entries.length - added, from: min, to: max };
+  return { added, repeated: rows.length - added, ignored: entries.length - rows.length, from: min, to: max };
 }
 
-module.exports = { importExport, simplifyPlatform };
+module.exports = { importExport, parseExport, simplifyPlatform };

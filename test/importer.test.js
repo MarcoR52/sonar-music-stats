@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { insertPlay, db, MIN, T0, reset, count } = require('./helpers');
-const { importExport, simplifyPlatform } = require('../src/server/importer');
+const { importExport, parseExport, simplifyPlatform } = require('../src/server/importer');
 
 const entry = (i, extra = {}) => ({
   ts: new Date(T0 + i * 4 * MIN + 3 * MIN).toISOString(),
@@ -35,7 +35,8 @@ test('imports the extended streaming history and skips podcasts', () => {
 
 test('importing the same file again adds nothing', () => {
   importExport([entry(0), entry(1)]);
-  assert.equal(importExport([entry(0), entry(1)]).added, 0);
+  const again = importExport([entry(0), entry(1)]);
+  assert.deepEqual([again.added, again.repeated], [0, 2], 'it says the plays were already there');
   assert.equal(count(), 2);
 });
 
@@ -50,8 +51,37 @@ test('also accepts the basic one-year export', () => {
   assert.equal(r.added, 1);
 });
 
-test('rejects files that are not an export', () => {
-  assert.throws(() => importExport({ hello: 'world' }), /not a Spotify streaming history export/);
+test('says why a file is refused, and refusing it changes nothing', () => {
+  insertPlay({ track: 'Live only', artist: 'Someone', ts: T0, ms: 3 * MIN, source: 'listenbrainz', origin: 'lb-lastfm' });
+  const code = (f) => {
+    try {
+      f();
+    } catch (e) {
+      return e.code;
+    }
+  };
+  assert.equal(
+    code(() => parseExport('%PDF-1.4 ...')),
+    'notJson',
+  );
+  assert.equal(
+    code(() => parseExport('{"hello":"world"}')),
+    'notSpotify',
+  );
+  assert.equal(
+    code(() => parseExport('[]')),
+    'notSpotify',
+  );
+  assert.equal(
+    code(() => parseExport('[{"name":"a playlist"}]')),
+    'notSpotify',
+  );
+  const video = [{ ts: new Date(T0).toISOString(), ms_played: 60000, master_metadata_track_name: null, episode_name: 'A video' }];
+  assert.equal(
+    code(() => importExport(parseExport(JSON.stringify(video)))),
+    'noSongs',
+  );
+  assert.equal(count(), 1, 'the ListenBrainz play is still there');
 });
 
 test('device names are stored as codes', () => {

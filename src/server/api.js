@@ -1,7 +1,9 @@
 // Sonar's internal API. The desktop app serves it through its own `sonar://` protocol: no network port is opened.
 const { db, DATA_DIR, snapshot } = require('./db');
 const stats = require('./stats');
-const { importExport } = require('./importer');
+const { importExport, parseExport } = require('./importer');
+const catchup = require('./catchup');
+const cache = require('./cache');
 const listenbrainz = require('./listenbrainz');
 const images = require('./images');
 const { enrichGenres, setGenres, knownGenres } = require('./genres');
@@ -19,6 +21,7 @@ const routes = {
     bounds: stats.bounds(),
     rev: db.prepare('SELECT total_changes() n').get().n, // grows with every write: same number, same statistics
     log: db.prepare('SELECT * FROM sync_log ORDER BY id DESC LIMIT 15').all(),
+    work: catchup.progress(),
   }),
   'GET /api/overview': (q) =>
     stats.overview(num(q.get('from'), 0), num(q.get('to'), Date.now() + 1), q.get('by') || 'ms', q.get('only')?.split(',')),
@@ -54,22 +57,30 @@ const routes = {
     return listenbrainz.sync();
   },
   'POST /api/import': async (q, body) => {
-    const r = importExport(JSON.parse(await body()), q.get('name') || 'export');
-    images.enrich().catch(() => {});
+    const r = importExport(parseExport(await body()), q.get('name') || 'export');
+    catchup.run(); // covers, photos, genres and years for everything new, with its progress on screen
     return r;
   },
 };
 
 // Returns { status, body } with a JSON-serialisable body.
+// Statistics that only read the history are kept (see cache.js).
+const CACHED = new Set(['/api/overview', '/api/wrapped', '/api/calendar', '/api/artist', '/api/track', '/api/discovery', '/api/genres']);
+
 async function handle(method, url, body) {
   const route = routes[`${method} ${url.pathname}`];
   if (!route) return { status: 404, body: { error: 'Not found' } };
   try {
-    const out = await route(url.searchParams, body);
+    cache.touch();
+    if (method !== 'GET') cache.clear(); // the user changed something: nothing kept may be shown
+    const out =
+      method === 'GET' && CACHED.has(url.pathname)
+        ? cache.get(url.pathname, url.searchParams, () => routes[`GET ${url.pathname}`](url.searchParams))
+        : await route(url.searchParams, body);
     return out == null ? { status: 404, body: { error: 'Not found' } } : { status: 200, body: out };
   } catch (e) {
     console.error(e);
-    return { status: 500, body: { error: e.message } };
+    return { status: e.code ? 400 : 500, body: { error: e.message, code: e.code } };
   }
 }
 
@@ -101,7 +112,9 @@ function startBackground() {
       .then(() => enrichGenres())
       .then(() => enrichYears())
       .catch((e) => console.error(e));
-  tick();
+  // what an import or an earlier session left without artwork or genres is completed now, not 150 songs every 10 minutes
+  tick().then(() => catchup.run());
+  cache.warm((path, params) => routes[`GET ${path}`](params));
   timer = setInterval(tick, SYNC_EVERY);
 }
 

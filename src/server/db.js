@@ -178,6 +178,25 @@ function joinKeys() {
   });
 }
 joinKeys();
+
+// Change counters, kept by SQLite itself whoever writes:
+// - plays: a play added or removed (the counts change at once);
+// - meta: details completed in the background (the full list of artists, a duration, a cover, genres);
+// - history: anything that changes what the plays add up to (plays or their artists), for results kept in memory.
+db.exec(`CREATE TABLE IF NOT EXISTS revs (name TEXT PRIMARY KEY, n INTEGER NOT NULL DEFAULT 0);
+  INSERT OR IGNORE INTO revs(name, n) VALUES ('plays', 0), ('meta', 0), ('history', 0);`);
+for (const [table, op, rev] of [
+  ['plays', 'INSERT', 'plays'],
+  ['plays', 'DELETE', 'plays'],
+  ['plays', 'UPDATE', 'meta'],
+  ...['credits', 'artists', 'tracks', 'song_credits'].flatMap((t) => ['INSERT', 'UPDATE', 'DELETE'].map((o) => [t, o, 'meta'])),
+  ...['plays', 'credits'].flatMap((t) => ['INSERT', 'UPDATE', 'DELETE'].map((o) => [t, o, 'history'])),
+])
+  db.exec(`CREATE TRIGGER IF NOT EXISTS rev_${rev}_${table}_${op.toLowerCase()} AFTER ${op} ON ${table}
+    BEGIN UPDATE revs SET n = n + 1 WHERE name = '${rev}'; END`);
+// Triggers of an earlier build, named before the history counter existed
+for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'rev_*'`).all())
+  if (!/^rev_(plays|meta|history)_[a-z_]+_(insert|update|delete)$/.test(name)) db.exec(`DROP TRIGGER "${name}"`);
 const getSong = db.prepare('SELECT artist, names FROM song_credits WHERE tkey = ?');
 const setSong = db.prepare(`INSERT INTO song_credits(tkey, artist, names) VALUES (?,?,?)
   ON CONFLICT(tkey) DO UPDATE SET artist = excluded.artist, names = excluded.names`);

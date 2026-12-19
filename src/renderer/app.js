@@ -9,7 +9,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const api = async (path, opts) => {
   const r = await fetch(path, opts);
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { code: j.code });
   return j;
 };
 
@@ -84,7 +84,6 @@ const state = {
   to: saved?.to || null,
   by: 'ms',
   tab: 'artists',
-  year: new Date().getFullYear(),
   bounds: null,
   settings: null,
 };
@@ -371,12 +370,33 @@ function heatmapHTML(grid) {
   return `${h}</div>`;
 }
 
-function calendarSVG(days, year) {
+// The year of the chosen period; the days outside the period are dimmed, so it is clear what the rest of the page measures.
+// `scale`: the days the colours are measured against, so several years side by side use the same shades.
+const CAL_SHADES = ['var(--raised)', ...[22, 42, 62, 82, 100].map((p) => `color-mix(in srgb, var(--accent) ${p}%, var(--raised))`)];
+const calLegend = () =>
+  `<div class="legend" style="margin-top:10px">${t('cal.less')} ${CAL_SHADES.map((s) => `<i style="background:${s}"></i>`).join('')} ${t('cal.more')}</div>`;
+// Several years laid over one: each date adds up that date in every year of the period. They are drawn on the grid of a
+// leap year, so 29 February has its own day.
+const leapYear = (y) => {
+  while (new Date(y, 1, 29).getMonth() !== 1) y--;
+  return y;
+};
+function mergeYears(days, year) {
+  const byDay = new Map();
+  for (const d of days) {
+    const k = d.d.slice(5);
+    const v = byDay.get(k) || { ms: 0, plays: 0 };
+    byDay.set(k, { ms: v.ms + d.ms, plays: v.plays + d.plays });
+  }
+  return [...byDay].map(([k, v]) => ({ d: `${year}-${k}`, ...v }));
+}
+
+function calendarSVG(days, year, from = -Infinity, to = Infinity, scale = days, merged = false) {
   const map = new Map(days.map((d) => [d.d, d]));
-  const vals = days.map((d) => d.ms).sort((a, b) => a - b);
+  const vals = scale.map((d) => d.ms).sort((a, b) => a - b);
   const q = [0.25, 0.5, 0.75, 0.9].map((p) => vals[Math.floor(p * (vals.length - 1))] || 0);
   const level = (v) => (!v ? 0 : 1 + q.filter((x) => v > x).length);
-  const shades = ['var(--raised)', ...[22, 42, 62, 82, 100].map((p) => `color-mix(in srgb, var(--accent) ${p}%, var(--raised))`)];
+  const shades = CAL_SHADES;
   const S = 14,
     G = 3,
     start = new Date(year, 0, 1),
@@ -389,7 +409,12 @@ function calendarSVG(days, year) {
       y = 18 + (idx % 7) * (S + G);
     const iso = `${year}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
     const r = map.get(iso);
-    cells += `<rect x="${x}" y="${y}" width="${S}" height="${S}" rx="3" fill="${shades[level(r?.ms)]}" data-tip="${esc(fmtDay(iso))} · ${r ? `${dur(r.ms)}, ${t('plays', { n: r.plays })}` : t('cal.none')}"/>`;
+    const out = d.getTime() < from || d.getTime() >= to ? ' opacity="0.3"' : '';
+    cells += `<rect x="${x}" y="${y}" width="${S}" height="${S}" rx="3" fill="${shades[level(r?.ms)]}"${out} data-tip="${
+      merged
+        ? `${esc(fmtDate(`${iso}T12:00:00`, { day: 'numeric', month: 'long' }))} · ${r ? t('cal.total', { d: dur(r.ms), p: t('plays', { n: r.plays }) }) : t('cal.none')}`
+        : `${esc(fmtDay(iso))} · ${r ? `${dur(r.ms)}, ${t('plays', { n: r.plays })}` : t('cal.none')}`
+    }"/>`;
     if (d.getDate() === 1)
       months += `<text x="${x}" y="11" fill="var(--faint)" font-size="11">${d.toLocaleDateString(I18N.locale, { month: 'short' })}</text>`;
   }
@@ -397,8 +422,7 @@ function calendarSVG(days, year) {
     .map((l, i) => `<text x="0" y="${18 + i * (S + G) + 11}" fill="var(--faint)" font-size="11">${l}</text>`)
     .join('');
   const w = 30 + 54 * (S + G);
-  return `<svg width="${w}" height="${18 + 7 * (S + G)}" role="img" aria-label="${t('cal.aria', { y: year })}">${months}${lab}${cells}</svg>
-    <div class="legend" style="margin-top:10px">${t('cal.less')} ${shades.map((s) => `<i style="background:${s}"></i>`).join('')} ${t('cal.more')}</div>`;
+  return `<svg viewBox="0 0 ${w} ${18 + 7 * (S + G)}" width="100%" style="max-width:${w}px;display:block" role="img" aria-label="${t('cal.aria', { y: year })}">${months}${lab}${cells}</svg>`;
 }
 
 const hFmt = (v) => `${new Intl.NumberFormat(I18N.locale, { maximumFractionDigits: 1, minimumFractionDigits: 1 }).format(v)} h`;
@@ -555,7 +579,28 @@ async function viewTop() {
 
 async function viewHabits() {
   const r = range();
-  const [o, cal] = await Promise.all([stats(r, 'habits,heatmap,streaks,sessions'), pageApi(`/api/calendar?year=${state.year}`)]);
+  // one calendar per year of the period, newest first: a month shows its year, "All" shows every year
+  const last = new Date(r.to - 1).getFullYear();
+  const first = Math.min(last, new Date(Math.max(r.from, state.bounds?.first || r.from)).getFullYear());
+  const years = Array.from({ length: last - first + 1 }, (_, i) => last - i);
+  const [o, ...cals] = await Promise.all([
+    stats(r, 'habits,heatmap,streaks,sessions'),
+    ...years.map((y) => pageApi(`/api/calendar?year=${y}`)),
+  ]);
+  const totals = cals[0].years.filter((y) => years.includes(y.y));
+  const allDays = cals.flatMap((c) => c.days);
+  const whole = state.unit === 'year' || state.unit === 'all';
+  const inRange = (d) => {
+    const ts = new Date(`${d.d}T12:00:00`).getTime();
+    return ts >= r.from && ts < r.to;
+  };
+  const calendars =
+    years.length > 1
+      ? `${calendarSVG(mergeYears(whole ? allDays : allDays.filter(inRange), leapYear(last)), leapYear(last), -Infinity, Infinity, undefined, true)}`
+      : whole
+        ? calendarSVG(cals[0].days, last)
+        : calendarSVG(cals[0].days, last, r.from, r.to);
+  const sum = totals.reduce((a, y) => ({ ms: a.ms + y.ms, plays: a.plays + y.plays }), { ms: 0, plays: 0 });
   const h = o.habits,
     byHour = Array(24).fill(0),
     byDow = o.heatmap.map((row) => row.reduce((a, b) => a + b, 0));
@@ -564,21 +609,14 @@ async function viewHabits() {
       byHour[i] += v;
     }),
   );
-  const years = cal.years.map((y) => y.y);
-  if (!years.includes(state.year) && years.length) years.push(state.year);
-  const yt = cal.years.find((y) => y.y === state.year);
   const st = o.streaks;
   const ymd = (s) => esc(fmtDate(`${s}T12:00:00`));
   app.innerHTML = `<div class="${pageClass}">
     ${titlebar(t('hab.title'), esc(rangeLabel()), periodControls())}
     <div class="grid">
-      <section class="panel s12"><header><h2>${t('hab.calendar', { y: state.year })}</h2>
-        <div class="controls"><small>${yt ? `${dur(yt.ms, true)} · ${t('plays', { n: yt.plays })}` : t('hab.noData')}</small>
-        <div class="seg">${years
-          .sort()
-          .map((y) => `<button data-year="${y}" class="${y === state.year ? 'on' : ''}">${y}</button>`)
-          .join('')}</div></div></header>
-        <div class="cal">${calendarSVG(cal.days, state.year)}</div></section>
+      <section class="panel s12"><header><h2>${t('hab.calendar', { y: years.length > 1 ? `${first} – ${last}` : last })}</h2>
+        <small>${sum.plays ? `${dur(sum.ms, true)} · ${t('plays', { n: sum.plays })}` : t('hab.noData')}</small></header>
+        <div class="cal">${calendars}${calLegend()}</div></section>
       <section class="panel s7"><header><h2>${t('hab.heatmap')}</h2><small>${esc(rangeLabel())}</small></header>${heatmapHTML(o.heatmap)}</section>
       <section class="panel s5"><header><h2>${t('hab.streaks')}</h2><small>${t('hab.streaksSub')}</small></header><div class="facts">
         <div class="fact"><div class="label">${t('hab.current')}</div><div class="value">${t('days', { n: st.current.len })}</div><div class="sub">${st.current.len ? t('hab.since', { date: ymd(st.current.start) }) : t('hab.startOne')}</div></div>
@@ -598,13 +636,6 @@ async function viewHabits() {
       <section class="panel s4"><header><h2>${t('hab.sources')}</h2></header>${h.sources.length ? shareRows(h.sources.map((s) => ({ name: t(`src.${s.name}`), ms: s.n }))) : `<p class="empty">${t('empty.period')}</p>`}</section>
     </div></div>`;
   bindPeriod();
-  app.querySelectorAll('[data-year]').forEach(
-    (b) =>
-      (b.onclick = () => {
-        state.year = Number(b.dataset.year);
-        render();
-      }),
-  );
   hourBars($('#ch-hour', app), byHour);
   Charts.bars($('#ch-dow', app), {
     labels: t('dow.short'),
@@ -844,7 +875,7 @@ async function viewSettings() {
         <label class="drop" id="drop"><input type="file" id="file" accept=".json" multiple hidden>
           ${t('set.drop')}<br><span class="note">${t('set.dropHint')}</span>
         </label>
-        <p class="note" id="import-out" style="margin:12px 0 0">${t('set.importNote')}</p>
+        <div id="import-out">${importHTML()}</div>
       </section>
       <section class="panel s5"><header><h2>${t('set.live')}</h2></header>
         <div class="conn"><div><b><span class="dot ${s.pcActive ? 'ok' : ''}"></span>${t('set.pc')}</b>
@@ -933,20 +964,28 @@ async function viewSettings() {
   const drop = $('#drop'),
     input = $('#file');
   const handle = async (files) => {
-    const out = $('#import-out');
-    let total = 0;
-    for (const [i, f] of [...files].entries()) {
-      out.textContent = t('set.importing', { name: f.name, i: i + 1, n: files.length });
+    if (state.imp?.busy) return;
+    const list = [...files];
+    state.imp = { results: [], busy: null };
+    drop.classList.add('busy');
+    for (const [i, f] of list.entries()) {
+      state.imp.busy = { i: i + 1, n: list.length, name: f.name };
+      paintImport();
       try {
+        if (!/\.json$/i.test(f.name)) throw Object.assign(new Error(''), { code: 'notJson' });
         const r = await api(`/api/import?name=${encodeURIComponent(f.name)}`, { method: 'POST', body: await f.text() });
-        total += r.added;
+        state.imp.results.push({ name: f.name, added: r.added, repeated: r.repeated });
       } catch (err) {
-        out.textContent = `${f.name}: ${err.message}`;
-        return;
+        state.imp.results.push({ name: f.name, code: err.code || 'other', msg: err.message });
       }
     }
+    state.imp.busy = null;
+    drop.classList.remove('busy');
+    const done = state.imp.results.filter((r) => !r.code);
+    const added = done.reduce((s, r) => s + r.added, 0);
+    if (done.length < list.length) toast(t('imp.someBad'));
+    else toast(added ? t('set.imported', { x: t('plays', { n: added }) }) : t('imp.nothing'));
     state.bounds = null;
-    toast(t('set.imported', { x: t('plays', { n: total }) }));
     render();
     refreshSidebar();
   };
@@ -1219,9 +1258,55 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// What the import left to do (covers, photos, genres, years) and how far it is; small jobs are not shown.
+const bigWork = (w) => (w && w.total >= 20 ? w : null);
+const meter = (part) => `<span class="meter"><i style="width:${Math.min(100, Math.round(part * 100))}%"></i></span>`;
+function importHTML() {
+  const im = state.imp;
+  let h = '';
+  if (im?.busy)
+    h += `<div class="work"><div class="work-top"><span>${t('imp.reading', { name: esc(im.busy.name) })}</span><b>${im.busy.i} / ${im.busy.n}</b></div>
+      ${meter((im.busy.i - 1) / im.busy.n)}</div>`;
+  if (im?.results.length && !im.busy) {
+    const ok = im.results.filter((r) => !r.code);
+    const added = ok.reduce((s, r) => s + r.added, 0);
+    const head = !ok.length ? t('imp.none') : added ? t('set.imported', { x: t('plays', { n: added }) }) : t('imp.nothing');
+    h += `<p class="imp-total">${head}</p><ul class="imp-files">${im.results
+      .map(
+        (r) =>
+          `<li class="${r.code ? 'bad' : ''}"><span>${esc(r.name)}</span><span>${
+            r.code
+              ? t(`imp.err.${r.code}`, { msg: esc(r.msg) })
+              : r.added
+                ? t('imp.added', { x: num(r.added) }) + (r.repeated ? ` · ${t('imp.repeated', { x: num(r.repeated) })}` : '')
+                : t('imp.already')
+          }</span></li>`,
+      )
+      .join('')}</ul>`;
+  }
+  const w = bigWork(state.work);
+  if (w)
+    h += `<div class="work"><div class="work-top"><span>${t(`work.${w.step}`)}</span><b>${num(w.done)} / ${num(w.total)}</b></div>
+      ${meter(w.done / w.total)}<p class="note">${t('work.note')}</p></div>`;
+  return h || `<p class="note" style="margin:12px 0 0">${t('set.importNote')}</p>`;
+}
+const paintImport = () => {
+  const out = $('#import-out');
+  if (out) out.innerHTML = importHTML();
+};
+
+let workTimer = null;
 async function refreshSidebar() {
+  clearTimeout(workTimer);
   try {
     const s = await api('/api/status');
+    const was = state.work;
+    state.work = s.work;
+    if (!state.imp?.busy) paintImport();
+    // while it works, the progress moves every few seconds; when it ends, the new covers are shown
+    if (s.work) workTimer = setTimeout(refreshSidebar, 2000);
+    else if (was) quietRefresh();
+    const w = bigWork(s.work);
     // New plays arrived (from this PC, ListenBrainz or an import): redraw the open section so it shows them,
     // unless the user is typing in a field or has the period picker open.
     const grew = state.bounds && s.bounds.n !== state.bounds.n;
@@ -1239,6 +1324,10 @@ async function refreshSidebar() {
             : s.bounds.last
               ? `${t('sidebar.until', { date: fmtDate(s.bounds.last) })}${ago > 35 ? `<br>${t('sidebar.old')}` : ''}`
               : t('sidebar.empty')
+      }${
+        w
+          ? `<a class="side-work" href="#/settings"><span>${t(`work.short.${w.step}`)}</span><b>${Math.floor((w.done / w.total) * 100)} %</b>${meter(w.done / w.total)}</a>`
+          : ''
       }`;
   } catch {
     $('#sync-status').textContent = t('sidebar.down');

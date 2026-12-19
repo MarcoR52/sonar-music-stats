@@ -14,71 +14,162 @@ const parseGenres = (g) => {
     return [];
   }
 };
+// Results over the whole history (when each artist was first heard, totals for rankings) are kept in memory until a
+// play or its artists change: many sections ask for them and computing them means going through every play.
+const historyRev = db.prepare(`SELECT n FROM revs WHERE name = 'history'`);
+const memos = new Map();
+function memo(name, compute) {
+  const v = historyRev.get().n;
+  const kept = memos.get(name);
+  if (kept?.v === v) return kept.value;
+  const value = compute();
+  memos.set(name, { v, value });
+  return value;
+}
+// Every artist of the whole history: name, first play, total time.
+const everyArtist = () => periodArtists(Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+const totalsBy = (col, table) =>
+  memo(`totals:${table}:${col}`, () => new Map(all(`SELECT ${col} k, sum(ms) ms FROM ${table} GROUP BY ${col}`).map((r) => [r.k, r.ms])));
+
+// What several parts of one section read from the same period (each artist's totals, each song's days) is computed
+// once for that period, and again when anything in the data changes.
+const span = db.prepare('SELECT min(ts) first, max(ts) last FROM plays');
+const allRevs = db.prepare('SELECT group_concat(n) v FROM revs');
+const periodMemos = new Map();
+// Only the plays inside a period matter, so its ends are moved to the first and last play: "all time" asked a few
+// milliseconds apart by two sections, or a month that has not ended, is the same period and the work is shared.
+function forPeriod(name, from, to, compute) {
+  const h = span.get();
+  if (h.first != null) {
+    from = Math.max(from, h.first);
+    to = Math.min(to, h.last + 1);
+  }
+  const key = `${name}:${from}:${to}`;
+  const v = allRevs.get().v;
+  const kept = periodMemos.get(key);
+  if (kept?.v === v) return kept.value;
+  const value = compute();
+  periodMemos.set(key, { v, value });
+  if (periodMemos.size > 24) periodMemos.delete(periodMemos.keys().next().value);
+  return value;
+}
+// Each artist of the period, in key order. A period that holds the whole history is the same as "everything".
+function periodArtists(from, to) {
+  return forPeriod('artists', from, to, () =>
+    all(
+      `SELECT p.akey, max(p.artist) name, min(p.ts) first, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays,
+        count(DISTINCT CASE WHEN p.ms>=${MIN_PLAY} THEN p.tkey END) tracks, a.image, a.genres
+      FROM aplays p LEFT JOIN artists a ON a.akey=p.akey WHERE p.ts >= ? AND p.ts < ? GROUP BY p.akey`,
+      from,
+      to,
+    ),
+  );
+}
+// How many times each song was played each day of the period (from 30 s), by song and day. Grouped here rather than
+// in SQLite, which is twice as fast: the day is the same local date SQLite's 'localtime' gives.
+const maxText = (a, b) => (a == null ? b : b == null ? a : Buffer.compare(Buffer.from(a), Buffer.from(b)) >= 0 ? a : b); // as SQLite's max()
+const songDays = (from, to) =>
+  forPeriod('songDays', from, to, () => {
+    const groups = new Map();
+    for (const p of all(`SELECT tkey, track, artist, ts FROM plays WHERE ts >= ? AND ts < ? AND ms>=${MIN_PLAY}`, from, to)) {
+      const d = isoLocal(new Date(p.ts));
+      const k = `${p.tkey}\u0000${d}`;
+      const g = groups.get(k);
+      if (g) {
+        g.n++;
+        g.track = maxText(g.track, p.track);
+        g.artist = maxText(g.artist, p.artist);
+      } else groups.set(k, { tkey: p.tkey, track: p.track, artist: p.artist, d, n: 1 });
+    }
+    const cmp = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+    return [...groups.values()].sort((a, b) => cmp(a.tkey, b.tkey) || cmp(a.d, b.d));
+  });
+// Most first. A tie is settled by the other measure (time or plays), then by name, so the order never changes by chance.
+const byDesc = (rows, key) => {
+  const other = key === 'plays' ? 'ms' : 'plays';
+  return [...rows].sort((a, b) => b[key] - a[key] || b[other] - a[other] || String(a.name).localeCompare(String(b.name)));
+};
+
 const dayN = (s) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / DAY;
 const isoLocal = (x) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
 
 function totals(from, to) {
   return one(
     `SELECT coalesce(sum(ms),0) ms, coalesce(sum(ms>=${MIN_PLAY}),0) plays,
-    count(DISTINCT CASE WHEN ms>=${MIN_PLAY} THEN tkey END) tracks, (SELECT count(DISTINCT akey) FROM aplays WHERE ts >= ?1 AND ts < ?2) artists, count(DISTINCT album||'|'||akey) albums,
+    count(DISTINCT CASE WHEN ms>=${MIN_PLAY} THEN tkey END) tracks, ?3 artists, count(DISTINCT album||'|'||akey) albums,
     count(DISTINCT date(${LOCAL()})) days FROM plays WHERE ts >= ?1 AND ts < ?2`,
     from,
     to,
+    periodArtists(from, to).length,
   );
 }
 
 const orderBy = (by) => (by === 'plays' ? 'plays' : 'ms');
 
 function topArtists(from, to, by, limit = 50) {
-  return all(
-    `SELECT max(p.artist) name, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT CASE WHEN p.ms>=${MIN_PLAY} THEN p.tkey END) tracks, a.image, a.genres
-    FROM aplays p LEFT JOIN artists a ON a.akey=p.akey WHERE p.ts >= ? AND p.ts < ?
-    GROUP BY p.akey ORDER BY ${orderBy(by)} DESC LIMIT ?`,
-    from,
-    to,
-    limit,
-  ).map((r) => ({ ...r, genres: parseGenres(r.genres) }));
+  return byDesc(periodArtists(from, to), orderBy(by))
+    .slice(0, limit)
+    .map(({ akey, first, ...r }) => ({ ...r, genres: parseGenres(r.genres) }));
 }
 
-// Adds the artists of each song or album: the main one first, then the ones heard most on it.
-function withArtists(rows, from, to, where) {
-  const people = db.prepare(`SELECT max(p.artist) name FROM aplays p WHERE p.ts >= ? AND p.ts < ? AND ${where}
-    GROUP BY p.akey ORDER BY min(p.pos), sum(p.ms) DESC`);
-  return rows.map(({ key, ...row }) => ({ ...row, artists: people.all(from, to, ...JSON.parse(key)).map((a) => a.name) }));
+// Adds the artists of each song or album: the main one first, then the ones heard most on it. One query for all the
+// rows: `keyOf` is the SQL that gives each credited play the same key as its row.
+function withArtists(rows, from, to, keyOf, join = '') {
+  if (!rows.length) return [];
+  const found = new Map(rows.map((r) => [r.key, []]));
+  const people = all(
+    `SELECT ${keyOf} k, max(p.artist) name FROM aplays p ${join} WHERE p.ts >= ? AND p.ts < ? AND ${keyOf} IN (SELECT value FROM json_each(?))
+    GROUP BY k, p.akey ORDER BY min(p.pos), sum(p.ms) DESC`,
+    from,
+    to,
+    JSON.stringify(rows.map((r) => JSON.parse(r.key))),
+  );
+  for (const a of people) found.get(a.k)?.push(a.name);
+  return rows.map(({ key, ...row }) => ({ ...row, artists: found.get(key) }));
 }
+
+// The songs, albums and main artists of a period, grouped once and sorted here for each list that needs them.
+const periodTracks = (from, to) =>
+  forPeriod('tracks', from, to, () =>
+    all(
+      `SELECT json_array(p.tkey) key, max(p.track) name, max(p.artist) artist, max(p.album) album, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, max(t.image) image
+      FROM plays p LEFT JOIN tracks t ON t.tkey=p.tkey WHERE p.ts >= ? AND p.ts < ? GROUP BY p.tkey`,
+      from,
+      to,
+    ),
+  );
+const periodAlbums = (from, to) =>
+  forPeriod('albums', from, to, () =>
+    all(
+      `SELECT json_array(lower(p.album), p.akey) key, max(p.album) name, max(p.artist) artist, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT CASE WHEN p.ms>=${MIN_PLAY} THEN p.tkey END) tracks, max(t.image) image
+      FROM plays p LEFT JOIN tracks t ON t.tkey=p.tkey WHERE p.ts >= ? AND p.ts < ? AND p.album IS NOT NULL AND p.album<>''
+      GROUP BY lower(p.album), p.akey`,
+      from,
+      to,
+    ),
+  );
+const periodMainArtists = (from, to) =>
+  forPeriod('mainArtists', from, to, () =>
+    all(
+      `SELECT a.name, a.genres, p.akey, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT CASE WHEN p.ms>=${MIN_PLAY} THEN p.tkey END) tracks
+      FROM plays p JOIN artists a ON a.akey=p.akey WHERE p.ts >= ? AND p.ts < ? GROUP BY p.akey`,
+      from,
+      to,
+    ),
+  );
 
 function topTracks(from, to, by, limit = 50) {
-  const rows = all(
-    `SELECT json_array(p.tkey) key, max(p.track) name, max(p.artist) artist, max(p.album) album, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, max(t.image) image
-    FROM plays p LEFT JOIN tracks t ON t.tkey=p.tkey WHERE p.ts >= ? AND p.ts < ?
-    GROUP BY p.tkey ORDER BY ${orderBy(by)} DESC LIMIT ?`,
-    from,
-    to,
-    limit,
-  );
-  return withArtists(rows, from, to, 'p.tkey = ?');
+  return withArtists(byDesc(periodTracks(from, to), orderBy(by)).slice(0, limit), from, to, 'json_array(p.tkey)');
 }
 
 function topAlbums(from, to, by, limit = 50) {
-  const rows = all(
-    `SELECT json_array(lower(p.album), p.akey) key, max(p.album) name, max(p.artist) artist, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT CASE WHEN p.ms>=${MIN_PLAY} THEN p.tkey END) tracks, max(t.image) image
-    FROM plays p LEFT JOIN tracks t ON t.tkey=p.tkey WHERE p.ts >= ? AND p.ts < ? AND p.album IS NOT NULL AND p.album<>''
-    GROUP BY lower(p.album), p.akey ORDER BY ${orderBy(by)} DESC LIMIT ?`,
-    from,
-    to,
-    limit,
-  );
-  return withArtists(rows, from, to, 'lower(p.album) = ? AND p.id IN (SELECT id FROM plays WHERE akey = ?)');
+  const rows = byDesc(periodAlbums(from, to), orderBy(by)).slice(0, limit);
+  return withArtists(rows, from, to, 'json_array(lower(p.album), m.akey)', 'JOIN plays m ON m.id = p.id');
 }
 
 // A play counts for every genre of its main artist, so the genres of a period can add up to more than its total.
 function topGenres(from, to, by, limit = 50) {
-  const rows = all(
-    `SELECT a.name, a.genres, p.akey, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, count(DISTINCT CASE WHEN p.ms>=${MIN_PLAY} THEN p.tkey END) tracks
-    FROM plays p JOIN artists a ON a.akey=p.akey WHERE p.ts >= ? AND p.ts < ? GROUP BY p.akey ORDER BY ms DESC`,
-    from,
-    to,
-  );
+  const rows = byDesc(periodMainArtists(from, to), 'ms');
   const m = new Map();
   for (const r of rows)
     for (const name of parseGenres(r.genres)) {
@@ -170,12 +261,7 @@ function streaks(from = 0, to = Number.MAX_SAFE_INTEGER) {
 
 // Longest run of consecutive days playing the same song.
 function obsessions(from, to, limit = 8) {
-  const rows = all(
-    `SELECT tkey, max(track) track, max(artist) artist, date(${LOCAL()}) d, count(*) n FROM plays
-    WHERE ts >= ? AND ts < ? AND ms>=${MIN_PLAY} GROUP BY tkey, d ORDER BY tkey, d`,
-    from,
-    to,
-  );
+  const rows = songDays(from, to);
   const best = new Map();
   let run = null;
   for (const r of rows) {
@@ -223,26 +309,23 @@ function peaks(from, to) {
     from,
     to,
   );
-  const loop = one(
-    `SELECT max(track) track, max(artist) artist, date(${LOCAL()}) d, count(*) n FROM plays WHERE ts >= ? AND ts < ? AND ms>=${MIN_PLAY}
-    GROUP BY tkey, d ORDER BY n DESC LIMIT 1`,
-    from,
-    to,
-  );
+  // the song played most times in one day; on a tie, the earliest day
+  let loop;
+  for (const r of songDays(from, to)) if (!loop || r.n > loop.n || (r.n === loop.n && r.d < loop.d)) loop = r;
+  loop = loop && { track: loop.track, artist: loop.artist, d: loop.d, n: loop.n };
   return { day, hour, loop };
 }
 
 function newArtists(from, to, limit = 12) {
-  const list = all(
-    `WITH f AS (SELECT akey, min(ts) first FROM aplays GROUP BY akey HAVING first >= ? AND first < ?)
-    SELECT max(p.artist) name, f.first, sum(p.ms) ms, sum(p.ms>=${MIN_PLAY}) plays, a.image
-    FROM f JOIN aplays p ON p.akey=f.akey AND p.ts >= ? AND p.ts < ? LEFT JOIN artists a ON a.akey=f.akey
-    GROUP BY f.akey ORDER BY ms DESC`,
-    from,
-    to,
-    from,
-    to,
+  const first = new Map(
+    everyArtist()
+      .filter((a) => a.first >= from && a.first < to)
+      .map((a) => [a.akey, a.first]),
   );
+  const list = byDesc(
+    periodArtists(from, to).filter((a) => first.has(a.akey)),
+    'ms',
+  ).map((a) => ({ name: a.name, first: first.get(a.akey), ms: a.ms, plays: a.plays, image: a.image }));
   return { count: list.length, top: list.slice(0, limit) };
 }
 
@@ -347,17 +430,19 @@ function calendar(year) {
   return {
     year,
     days: all(`SELECT date(${LOCAL()}) d, sum(ms) ms, sum(ms>=${MIN_PLAY}) plays FROM plays WHERE ts >= ? AND ts < ? GROUP BY d`, from, to),
-    years: all(`SELECT CAST(strftime('%Y',${LOCAL()}) AS INT) y, sum(ms) ms, sum(ms>=${MIN_PLAY}) plays FROM plays GROUP BY y ORDER BY y`),
+    // the same for every year asked: computed once until the history changes
+    years: memo('years', () =>
+      all(`SELECT CAST(strftime('%Y',${LOCAL()}) AS INT) y, sum(ms) ms, sum(ms>=${MIN_PLAY}) plays FROM plays GROUP BY y ORDER BY y`),
+    ),
   };
 }
 
 function rankOf(col, key, table = 'plays') {
-  const r = one(
-    `WITH t AS (SELECT ${col} k, sum(ms) ms FROM ${table} GROUP BY ${col})
-    SELECT (SELECT count(*) FROM t WHERE ms > (SELECT ms FROM t WHERE k=?)) + 1 rank, (SELECT count(*) FROM t) of`,
-    key,
-  );
-  return r;
+  const t = totalsBy(col, table);
+  const mine = t.get(key);
+  let above = 0;
+  if (mine != null) for (const ms of t.values()) if (ms > mine) above++;
+  return { rank: above + 1, of: t.size };
 }
 
 function monthly(where, key, table = 'plays') {
@@ -441,28 +526,37 @@ function track(name, art) {
 }
 
 function discovery() {
-  const perMonth = all(`SELECT strftime('%Y-%m', first/1000,'unixepoch','localtime') k, count(*) n
-    FROM (SELECT min(ts) first FROM aplays GROUP BY akey) GROUP BY k ORDER BY k`);
+  const artists = everyArtist();
+  const perMonth = all(
+    `SELECT strftime('%Y-%m', value/1000,'unixepoch','localtime') k, count(*) n FROM json_each(?) GROUP BY k ORDER BY k`,
+    JSON.stringify(artists.map((a) => a.first)),
+  );
   const forgotten = all(
     `SELECT max(p.track) name, max(p.artist) artist, sum(p.ms>=${MIN_PLAY}) plays, sum(p.ms) ms, max(p.ts) last, max(t.image) image
     FROM plays p LEFT JOIN tracks t ON t.tkey=p.tkey GROUP BY p.tkey HAVING plays >= 15 AND last < ? ORDER BY plays DESC LIMIT 20`,
     Date.now() - 120 * DAY,
   );
-  const latest = all(`SELECT max(p.artist) name, min(p.ts) first, sum(p.ms) ms, a.image FROM aplays p LEFT JOIN artists a ON a.akey=p.akey
-    GROUP BY p.akey ORDER BY first DESC LIMIT 20`);
+  const image = db.prepare('SELECT image FROM artists WHERE akey = ?');
+  const latest = [...artists]
+    .sort((a, b) => b.first - a.first)
+    .slice(0, 20)
+    .map((a) => ({ name: a.name, first: a.first, ms: a.ms, image: image.get(a.akey)?.image ?? null }));
   // Milestones: the Nth play and accumulated hours
-  const counts = all(`SELECT ts FROM plays WHERE ms>=${MIN_PLAY} ORDER BY ts`).map((r) => r.ts);
-  const milestones = [100, 1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000]
-    .filter((n) => counts.length >= n)
-    .map((n) => ({ n, ts: counts[n - 1] }));
-  const hourMilestones = [];
-  const marks = [10, 100, 500, 1000, 2500, 5000, 10000, 25000];
-  let acc = 0,
-    i = 0;
-  for (const r of all(`SELECT ts, ms FROM plays ORDER BY ts`)) {
-    acc += r.ms;
-    while (i < marks.length && acc >= marks[i] * 3600000) hourMilestones.push({ h: marks[i++], ts: r.ts });
-  }
+  const { milestones, hourMilestones } = memo('milestones', () => {
+    const counts = all(`SELECT ts FROM plays WHERE ms>=${MIN_PLAY} ORDER BY ts`).map((r) => r.ts);
+    const milestones = [100, 1000, 5000, 10000, 25000, 50000, 100000, 250000, 500000]
+      .filter((n) => counts.length >= n)
+      .map((n) => ({ n, ts: counts[n - 1] }));
+    const hourMilestones = [];
+    const marks = [10, 100, 500, 1000, 2500, 5000, 10000, 25000];
+    let acc = 0,
+      i = 0;
+    for (const r of all(`SELECT ts, ms FROM plays ORDER BY ts`)) {
+      acc += r.ms;
+      while (i < marks.length && acc >= marks[i] * 3600000) hourMilestones.push({ h: marks[i++], ts: r.ts });
+    }
+    return { milestones, hourMilestones };
+  });
   return { perMonth, forgotten, latest, milestones, hourMilestones };
 }
 
