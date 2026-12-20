@@ -1295,6 +1295,25 @@ const paintImport = () => {
   if (out) out.innerHTML = importHTML();
 };
 
+// A new version is downloaded: one click restarts Sonar into it.
+window.sonar?.onUpdateReady?.((v) => {
+  state.update = v;
+  refreshSidebar();
+});
+window.sonar?.appInfo?.().then((i) => {
+  if (i?.updateReady) {
+    state.update = i.updateReady;
+    refreshSidebar();
+  }
+});
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('.side-update');
+  if (!b) return;
+  b.disabled = true;
+  b.textContent = t('update.installing');
+  window.sonar?.installUpdate?.();
+});
+
 let workTimer = null;
 async function refreshSidebar() {
   clearTimeout(workTimer);
@@ -1328,7 +1347,7 @@ async function refreshSidebar() {
         w
           ? `<a class="side-work" href="#/settings"><span>${t(`work.short.${w.step}`)}</span><b>${Math.floor((w.done / w.total) * 100)} %</b>${meter(w.done / w.total)}</a>`
           : ''
-      }`;
+      }${state.update ? `<button class="side-update" type="button"><span>${t('update.ready', { v: esc(state.update) })}</span><b>${t('update.restart')}</b></button>` : ''}`;
   } catch {
     $('#sync-status').textContent = t('sidebar.down');
   }

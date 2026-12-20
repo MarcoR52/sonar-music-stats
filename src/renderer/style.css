@@ -1223,6 +1223,32 @@ input[type='date'] {
   height: 4px;
   margin-top: 5px;
 }
+.side-update {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.side-update b {
+  color: var(--accent);
+  font-weight: 600;
+}
+.side-update:hover {
+  background: #143a23;
+}
+.side-update:disabled {
+  cursor: progress;
+}
 @media (prefers-reduced-motion: reduce) {
   .meter i {
     transition: none;

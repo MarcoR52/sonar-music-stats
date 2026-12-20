@@ -6,4 +6,6 @@ contextBridge.exposeInMainWorld('sonar', {
   setLaunchAtLogin: (on) => ipcRenderer.invoke('set-launch-at-login', !!on),
   appInfo: () => ipcRenderer.invoke('app-info'),
   openDataFolder: () => ipcRenderer.invoke('open-data-folder'),
+  installUpdate: () => ipcRenderer.invoke('install-update'),
+  onUpdateReady: (cb) => ipcRenderer.on('update-ready', (e, version) => cb(version)),
 });

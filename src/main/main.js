@@ -20,7 +20,9 @@ const { pathToFileURL } = require('node:url');
 
 const RENDERER = path.join(__dirname, '..', 'renderer');
 const ICON = path.join(__dirname, '..', '..', 'build', 'icon.ico');
-const startHidden = process.argv.includes('--hidden');
+// After a quiet update (installed while the window was closed) Sonar comes back to the tray, not to the screen.
+const fs = require('node:fs');
+let startHidden = process.argv.includes('--hidden');
 
 // A custom data folder (tests, screenshots) also isolates Electron's own files from the installed app.
 const isolated = !!process.env.SONAR_DATA_DIR;
@@ -32,6 +34,11 @@ if (process.env.SONAR_SCREENSHOTS) app.commandLine.appendSwitch('disable-feature
 // Data lives in the user's profile (%APPDATA%\Sonar), set before the server modules load.
 process.env.SONAR_DATA_DIR = process.env.SONAR_DATA_DIR || app.getPath('userData');
 const api = require('../server/api');
+const HIDDEN_MARK = path.join(process.env.SONAR_DATA_DIR, 'reopen-hidden');
+if (fs.existsSync(HIDDEN_MARK)) {
+  startHidden = true;
+  fs.rmSync(HIDDEN_MARK, { force: true });
+}
 const settings = require('../server/settings');
 
 protocol.registerSchemesAsPrivileged([
@@ -41,6 +48,9 @@ protocol.registerSchemesAsPrivileged([
 let win = null;
 let tray = null;
 let quitting = false;
+let updater = null;
+let updateReady = null;
+let quietTimer = null;
 
 function serve(request) {
   const url = new URL(request.url);
@@ -102,6 +112,8 @@ function createWindow() {
       win.hide();
     }
   });
+  win.on('hide', planQuietUpdate);
+  win.on('show', () => clearTimeout(quietTimer));
   // Links to other sites open in the browser; the app window never navigates away.
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
@@ -166,7 +178,26 @@ ipcMain.handle('set-launch-at-login', (e, on) => {
   applyLaunchAtLogin();
   return on;
 });
-ipcMain.handle('app-info', () => ({ version: app.getVersion(), dataDir: api.DATA_DIR }));
+ipcMain.handle('app-info', () => ({ version: app.getVersion(), dataDir: api.DATA_DIR, updateReady }));
+ipcMain.handle('install-update', () => installUpdate(false));
+
+// A downloaded update is installed when Sonar quits. Sonar rarely quits (it lives in the tray and Windows
+// shutting down gives it no time), so: with the window open the user gets a button to restart now, and with
+// the window closed for a few minutes it installs on its own and comes back to the tray.
+function installUpdate(quiet) {
+  if (!updater || !updateReady) return false;
+  if (quiet) fs.writeFileSync(HIDDEN_MARK, '1');
+  quitting = true;
+  setImmediate(() => updater.quitAndInstall(true, true));
+  return true;
+}
+function planQuietUpdate() {
+  clearTimeout(quietTimer);
+  if (!updateReady || !win || win.isVisible()) return;
+  quietTimer = setTimeout(() => {
+    if (win && !win.isVisible()) installUpdate(true);
+  }, 3 * 60000);
+}
 ipcMain.handle('open-data-folder', () => shell.openPath(api.DATA_DIR));
 
 async function captureScreenshots(dir) {
@@ -201,7 +232,10 @@ async function captureScreenshots(dir) {
   app.quit();
 }
 
-app.on('second-instance', showWindow);
+// A second launch opens the window, unless it is a start with Windows (`--hidden`): that one stays in the tray.
+app.on('second-instance', (e, argv) => {
+  if (!argv.includes('--hidden')) showWindow();
+});
 app.on('before-quit', () => {
   quitting = true;
 });
@@ -224,7 +258,13 @@ app.whenReady().then(() => {
   api.startBackground();
   if (app.isPackaged && !isolated) {
     const { autoUpdater } = require('electron-updater');
-    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
-    setInterval(() => autoUpdater.checkForUpdatesAndNotify().catch(() => {}), 6 * 3600000);
+    updater = autoUpdater;
+    autoUpdater.on('update-downloaded', (info) => {
+      updateReady = info.version;
+      if (win && !win.isDestroyed()) win.webContents.send('update-ready', updateReady);
+      planQuietUpdate();
+    });
+    autoUpdater.checkForUpdates().catch(() => {});
+    setInterval(() => autoUpdater.checkForUpdates().catch(() => {}), 6 * 3600000);
   }
 });
